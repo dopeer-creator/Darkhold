@@ -20,7 +20,7 @@ export function useReadTick() {
   const tick = (issueId: string) => {
     const issue = lib.issues.get(issueId);
     if (!issue) return;
-    if (issue.status !== 'read') return act((d, l) => setIssueStatus(d, l, issueId, 'read'), previewStatus(issueId, 'read'));
+    if (issue.status !== 'read') return act((d, l) => setIssueStatus(d, l, issueId, 'read'), previewStatus(issueId, 'read')).catch(() => undefined);
     setTarget({ id: issueId, confirm: false });
   };
   const askUnread = (issueId: string) => setTarget({ id: issueId, confirm: true });
@@ -61,7 +61,7 @@ export function useReadTick() {
               </Text>
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Pressable accessibilityRole="button" onPress={close} style={[s.btn, { flex: 1 }]}><Text style={[T.small, { color: C.text }]}>Keep it read</Text></Pressable>
-                <Pressable accessibilityRole="button" onPress={() => { close(); act((d, l) => setIssueStatus(d, l, issue.id, 'unread'), previewStatus(issue.id, 'unread')); }} style={[s.btn, { flex: 1, borderColor: C.danger }]}>
+                <Pressable accessibilityRole="button" onPress={() => { close(); act((d, l) => setIssueStatus(d, l, issue.id, 'unread'), previewStatus(issue.id, 'unread')).catch(() => undefined); }} style={[s.btn, { flex: 1, borderColor: C.danger }]}>
                   <Text style={[T.small, { color: C.danger, fontFamily: F.semibold }]}>Mark unread</Text>
                 </Pressable>
               </View>

@@ -63,7 +63,7 @@ export default function RadarScreen() {
                     {where ? <Text numberOfLines={1} style={T.tiny}>{where}</Text> : null}
                   </View>
                   {tab === 'out' ? (
-                    <Checkbox checked={false} label={`Mark read: ${issueTitle(lib, issue.id)}`} onPress={() => act((d, l) => setIssueStatus(d, l, issue.id, 'read'), previewStatus(issue.id, 'read'))} />
+                    <Checkbox checked={false} label={`Mark read: ${issueTitle(lib, issue.id)}`} onPress={() => act((d, l) => setIssueStatus(d, l, issue.id, 'read'), previewStatus(issue.id, 'read')).catch(() => undefined)} />
                   ) : null}
                 </Pressable>
               );

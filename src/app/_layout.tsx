@@ -10,6 +10,7 @@ import { useEffect } from 'react';
 import { migrate } from '@/store/db';
 import { StoreProvider } from '@/store/store';
 import { JobBanner } from '@/ui/job-banner';
+import { SaveProblemBanner } from '@/ui/save-problem';
 import { C } from '@/ui/theme';
 import { CoverViewerProvider } from '@/ui/cover-viewer';
 
@@ -61,6 +62,7 @@ export default function RootLayout() {
               <Stack.Screen name="wiki-cover" options={{ presentation: 'modal' }} />
             </Stack>
             <JobBanner />
+            <SaveProblemBanner />
           </CoverViewerProvider>
         </StoreProvider>
       </SQLiteProvider>

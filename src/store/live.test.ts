@@ -39,7 +39,7 @@ vi.mock('@/lib/supabase', () => ({
 }));
 
 const { migrate, putRow, takeTouched } = await import('./db');
-const { Live, loadRows, snapshotOf } = await import('./live');
+const { Live, loadRows, SavedNotShown, snapshotOf } = await import('./live');
 const repo = await import('./repo');
 const { syncNow } = await import('./sync');
 
@@ -166,6 +166,32 @@ describe.skipIf(!sqlite)('the library in memory', () => {
     expect(log.writes).toBe(2);
   });
 
+  it('draws a tick or a move once: what was previewed is not drawn again when saved', async () => {
+    const { live, shown, now } = await setup();
+    const libs = () => new Set(shown.map((s) => s.lib)).size;
+    const before = libs();
+    await live.act((d, l) => repo.setIssueStatus(d, l, 'i3', 'read'), repo.previewStatus('i3', 'read'));
+    expect(libs() - before).toBe(1);
+    const next = ['e2', 'e1', ...now().lib.children.get('c')!.map((e) => e.id).slice(2)];
+    await live.act((d, l) => repo.reorderEntries(d, l, 'c', next), repo.previewReorder('c', () => next));
+    expect(libs() - before).toBe(2);
+  });
+
+  it('never flickers: a tick stays ticked while later taps are being saved', async () => {
+    const { live, shown } = await setup();
+    const taps: Promise<unknown>[] = [];
+    for (let k = 1; k <= 6; k++) {
+      taps.push(live.act((d, l) => repo.setIssueStatus(d, l, `i${k}`, 'read'), repo.previewStatus(`i${k}`, 'read')));
+      // Taps land at every moment of the earlier ones being saved.
+      for (let w = 0; w < k * 2; w++) await new Promise((r) => setImmediate(r));
+    }
+    await Promise.all(taps);
+    for (let k = 1; k <= 6; k++) {
+      const seen = shown.map((s) => s.lib.issues.get(`i${k}`)!.status).join(' ');
+      expect(seen.replace(/^(unread ?)+/, '')).not.toContain('unread');
+    }
+  });
+
   it('saves overlapping taps one at a time, all of them', async () => {
     const { db, live, now } = await setup();
     const ticks = ['i1', 'i2', 'i3', 'i4', 'i5'].map((id) => live.act((d, l) => repo.setIssueStatus(d, l, id, 'read'), repo.previewStatus(id, 'read')));
@@ -200,6 +226,41 @@ describe.skipIf(!sqlite)('the library in memory', () => {
     await after;
     expect([now().lib.issues.get('i1')!.status, now().lib.issues.get('i2')!.status]).toEqual(['unread', 'read']);
     expect(plain(now() as never)).toEqual(plain(snapshotOf(await loadRows(db))));
+  });
+
+  it('never takes back a change that was saved, even when reading it back fails', async () => {
+    const { db, live, now } = await setup();
+    const real = db.getAllAsync.bind(db);
+    let fails = 1;
+    const broken = async (sql: string, ...a: unknown[]) => {
+      if (fails > 0 && /^SELECT .* FROM issues WHERE deleted_at IS NULL/.test(sql)) {
+        fails--;
+        throw new Error('read failed');
+      }
+      return (real as (s: string, ...x: unknown[]) => Promise<unknown[]>)(sql, ...a);
+    };
+    (db as unknown as { getAllAsync: unknown }).getAllAsync = broken;
+    // Once: it's read again, and nobody needs to know.
+    await live.act((d, l) => repo.setIssueStatus(d, l, 'i1', 'read'), repo.previewStatus('i1', 'read'));
+    expect(now().lib.issues.get('i1')!.status).toBe('read');
+    // Twice: it says the screen is behind, not that it wasn't saved, and the tick stays up.
+    fails = 2;
+    await expect(live.act((d, l) => repo.setIssueStatus(d, l, 'i2', 'read'), repo.previewStatus('i2', 'read'))).rejects.toBeInstanceOf(SavedNotShown);
+    expect(now().lib.issues.get('i2')!.status).toBe('read');
+    // Taking it back by hand works: the preview that was left up doesn't override it.
+    await live.act((d, l) => repo.setIssueStatus(d, l, 'i2', 'unread'));
+    expect(now().lib.issues.get('i2')!.status).toBe('unread');
+    await live.act((d, l) => repo.setIssueStatus(d, l, 'i2', 'read'));
+    // The same for a change that isn't shown ahead of being saved.
+    fails = 2;
+    await expect(live.act((d, l) => repo.setIssueStatus(d, l, 'i4', 'read'))).rejects.toBeInstanceOf(SavedNotShown);
+    await live.act((d, l) => repo.setIssueStatus(d, l, 'i4', 'unread'));
+    expect(now().lib.issues.get('i4')!.status).toBe('unread');
+    expect(plain(now() as never)).toEqual(plain(snapshotOf(await loadRows(db))));
+    // The next change catches everything up.
+    await live.act((d, l) => repo.setIssueStatus(d, l, 'i3', 'read'), repo.previewStatus('i3', 'read'));
+    expect(plain(now() as never)).toEqual(plain(snapshotOf(await loadRows(db))));
+    expect(['i1', 'i2', 'i3'].map((id) => now().lib.issues.get(id)!.status)).toEqual(['read', 'read', 'read']);
   });
 
   it('merges series without losing track of the history lines it moves', async () => {

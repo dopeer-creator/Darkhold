@@ -108,6 +108,9 @@ export function snapshotOf(rows: Rows, prev?: Snapshot | null, changed?: Set<Tab
   };
 }
 
+/** The change was saved, but the screens couldn't be brought up to date with it. */
+export class SavedNotShown extends Error {}
+
 /** What a change will do, for showing it before it's saved. Worked out from what's on screen at that moment. */
 export type Preview = (lib: Library) => { issues?: Issue[]; entries?: Entry[]; removedEntries?: string[] } | null | undefined;
 
@@ -121,6 +124,10 @@ export class Live {
   /** What's on screen now, and the rows it was made from. */
   private shown: { rows: Rows; snap: Snapshot } | null = null;
   private pending: Preview[] = [];
+  /** Previews of saved changes that couldn't be read back: they stay up until something can be. */
+  private behind: Preview[] = [];
+  /** True while what's in memory is older than what's saved. */
+  private stale = false;
   private tail: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -145,7 +152,7 @@ export class Live {
   }
 
   /** Reads what changed since last time. True when anything did. */
-  private async absorb(): Promise<boolean> {
+  private async absorb(own?: Preview): Promise<boolean> {
     await this.ready();
     const touched = takeTouched();
     if (touched !== 'all' && !touched.size) return false;
@@ -156,12 +163,18 @@ export class Live {
         this.saved = snapshotOf(this.rows);
       } else {
         this.rows = await rereadRows(this.db, this.rows!, touched);
-        this.saved = this.alreadyShown(touched) ?? snapshotOf(this.rows, this.saved, new Set(touched.keys()));
+        this.saved = this.alreadyShown(touched, own) ?? snapshotOf(this.rows, this.saved, new Set(touched.keys()));
       }
     } catch (e) {
       // Not read back: next time, read everything rather than miss it.
       touchAll();
+      this.stale = true;
       throw e;
+    }
+    this.stale = false;
+    if (this.behind.length) {
+      this.pending = this.pending.filter((p) => !this.behind.includes(p));
+      this.behind = [];
     }
     return true;
   }
@@ -170,9 +183,9 @@ export class Live {
    * When a change turned out exactly as previewed, what's on screen stays (with the new read log), so nothing
    * is drawn a second time.
    */
-  private alreadyShown(touched: Map<Table, Set<string>>): Snapshot | null {
+  private alreadyShown(touched: Map<Table, Set<string>>, own?: Preview): Snapshot | null {
     const { shown, rows } = this;
-    if (!shown || !rows || this.pending.length) return null;
+    if (!shown || !rows || this.pending.some((p) => p !== own)) return null;
     for (const [table, ids] of touched) {
       if (table === 'read_log') continue;
       if (table !== 'issues' && table !== 'entries') return null;
@@ -262,13 +275,12 @@ export class Live {
         const k = preview ? this.pending.indexOf(preview) : -1;
         if (k >= 0) this.pending.splice(k, 1);
       };
+      let result: R;
       try {
+        // After a failed read-back, catch up first: a change must start from what's really saved.
+        if (this.stale) await this.absorb();
         const base = await this.ready();
-        const result = await fn(this.db, base.lib);
-        done();
-        await this.absorb();
-        this.publish();
-        return result;
+        result = await fn(this.db, base.lib);
       } catch (e) {
         done();
         // A change that failed partway was rolled back; read its rows again in case.
@@ -276,6 +288,18 @@ export class Live {
         this.publish();
         throw e;
       }
+      // Saved. If reading it back fails, try once more (everything, this time) before saying the screen is behind.
+      // A preview stays up until then, so a saved change never looks taken back.
+      try {
+        await this.absorb(preview).catch(() => this.absorb(preview));
+      } catch (e) {
+        if (preview) this.behind.push(preview);
+        throw new SavedNotShown(e instanceof Error ? e.message : String(e));
+      }
+      done();
+      // Once more now that the preview is gone: what's shown comes from what's saved.
+      this.publish();
+      return result;
     });
   }
 

@@ -11,7 +11,7 @@ import { FORMATS, type Format, type ReadLog } from '@/domain/types';
 import { fetchMissingCovers, fillDetails, getComicVineKey, setRequestGate } from '@/lib/comicvine';
 import { supabase, supabaseConfigured } from '@/lib/supabase';
 import { getMeta, setMeta, TABLES, touchAll } from './db';
-import { Live, type Preview, type Snapshot } from './live';
+import { Live, SavedNotShown, type Preview, type Snapshot } from './live';
 import { loadSnapshot, setCurrentFormat, updateCollection } from './repo';
 import { keepSchedules } from './schedule';
 import { syncNow } from './sync';
@@ -58,6 +58,10 @@ interface Store {
 const Ctx = createContext<Store | null>(null);
 /** Apart from the rest: it changes several times per sync, and only the few places that show it should redraw. */
 const SyncCtx = createContext<SyncState>({ state: 'idle' });
+
+/** A change that couldn't be saved (or shown). `count` is how many since the message was last closed. */
+export type SaveProblem = { title: string; text: string; detail: string; count: number };
+const ProblemCtx = createContext<{ problem: SaveProblem | null; dismiss: () => void }>({ problem: null, dismiss: () => undefined });
 /** Apart from the rest too: the tabs only need to know whether you're signed in. */
 const SessionCtx = createContext<Session | null | undefined>(undefined);
 
@@ -71,6 +75,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [finished, setFinished] = useState<string[]>([]);
+  const [problem, setProblem] = useState<SaveProblem | null>(null);
   const jobRunning = useRef(false);
   const jobStop = useRef(false);
   const lastRefresh = useRef(0);
@@ -176,10 +181,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const act = useCallback(
     async <R,>(fn: (db: SQLiteDatabase, lib: Library) => Promise<R>, preview?: Preview) => {
-      const result = await live.act(fn, preview);
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(runSync, 1500);
-      return result;
+      try {
+        return await live.act(fn, preview);
+      } catch (e) {
+        const detail = e instanceof Error ? e.message : String(e);
+        const saved = e instanceof SavedNotShown;
+        setProblem((was) => {
+          const count = (was?.count ?? 0) + 1;
+          if (saved) return { title: 'Saved, but this screen is behind', text: 'Close and reopen the app to see it.', detail, count };
+          const many = count > 1;
+          return {
+            title: many ? `${count} changes weren’t saved` : 'That wasn’t saved',
+            text: preview ? (many ? 'They’ve been taken back. Try again.' : 'It’s been taken back. Try again.') : 'Try again.',
+            detail,
+            count,
+          };
+        });
+        throw e;
+      } finally {
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(runSync, 1500);
+      }
     },
     [live, runSync],
   );
@@ -260,6 +282,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     jobStop.current = true;
   }, []);
   const dismissFinished = useCallback((id: string) => setFinished((f) => f.filter((x) => x !== id)), []);
+  const dismissProblem = useCallback(() => setProblem(null), []);
+  const problemValue = useMemo(() => ({ problem, dismiss: dismissProblem }), [problem, dismissProblem]);
   const clearJob = useCallback(() => {
     if (!jobRunning.current) setJob(null);
   }, []);
@@ -309,7 +333,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={value}>
       <SessionCtx.Provider value={session}>
-        <SyncCtx.Provider value={sync}>{children}</SyncCtx.Provider>
+        <SyncCtx.Provider value={sync}>
+          <ProblemCtx.Provider value={problemValue}>{children}</ProblemCtx.Provider>
+        </SyncCtx.Provider>
       </SessionCtx.Provider>
     </Ctx.Provider>
   );
@@ -317,6 +343,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
 /** Who's signed in: undefined while checking, null when nobody is. */
 export const useSession = () => useContext(SessionCtx);
+
+/** The change that couldn't be saved, if any, and a way to close the message. */
+export const useSaveProblem = () => useContext(ProblemCtx);
 
 /** How syncing is going. */
 export const useSync = () => useContext(SyncCtx);

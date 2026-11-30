@@ -181,7 +181,7 @@ export default function IssueScreen() {
                     if (issue.status === st.key) return;
                     // Leaving Read asks first: it removes the read date and rereads from History.
                     if (issue.status === 'read') return readTick.askUnread(issue.id);
-                    act((d, l) => setIssueStatus(d, l, issue.id, st.key, st.key === 'read' ? null : undefined), previewStatus(issue.id, st.key, st.key === 'read' ? null : undefined));
+                    act((d, l) => setIssueStatus(d, l, issue.id, st.key, st.key === 'read' ? null : undefined), previewStatus(issue.id, st.key, st.key === 'read' ? null : undefined)).catch(() => undefined);
                   }}
                   style={[s.segItem, issue.status === st.key ? { backgroundColor: '#2C2C31' } : null]}>
                   <Text style={[T.small, issue.status === st.key ? { color: C.text, fontFamily: F.semibold } : null]}>{st.label}</Text>
@@ -400,7 +400,7 @@ export default function IssueScreen() {
           {entry && parentColl ? (
             <GhostButton
               label={lineOptional ? `Make it required in ${parentColl.title}` : `Optional in ${parentColl.title}`}
-              onPress={() => act((d, l) => setOptional(d, l, parentColl.id, [entry], !lineOptional), previewOptional(parentColl.id, [entry], !lineOptional))}
+              onPress={() => act((d, l) => setOptional(d, l, parentColl.id, [entry], !lineOptional), previewOptional(parentColl.id, [entry], !lineOptional)).catch(() => undefined)}
             />
           ) : null}
           {entry && parentColl ? (

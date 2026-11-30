@@ -7,7 +7,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { creditsSummary, splitNames } from '@/domain/credits';
 import { blockCount, chapterSpots, collectionStatus, coverFor, headingSections, issueTitle, lastRead, moveLines, nextUp, notOutYet, type Piece, progress, READING_KINDS, rereadNumber, rereadSince, sectionLines, shownProgress, stepTargets, timesRead, type Library, walk } from '@/domain/library';
 import type { Collection, Entry, Review } from '@/domain/types';
-import type { Preview } from '@/store/live';
+import { SavedNotShown, type Preview } from '@/store/live';
 import { deleteCollection, previewOptional, previewReorder, removeEntries, reorderEntries, restoreEntries, setOptional, startReading, startReread, stopReading, stopReread, toggleRereadInList, updateCollection } from '@/store/repo';
 import { useStore } from '@/store/store';
 import { BackIcon, ChevronDown, ChevronRight, ChevronUp, GripIcon, MoreIcon, PlusIcon } from '@/ui/icons';
@@ -113,9 +113,11 @@ export default function CollectionScreen() {
     return step;
   };
   /** Saves one edit. Edits are saved in turn, each on the list as it is by then, and show at once. */
-  const run = (job: Job, preview?: Preview) => {
-    act(job, preview).catch((e) => Alert.alert('Couldn’t change the order', e instanceof Error ? e.message : String(e)));
+  const run = (job: Job, preview?: Preview, failed?: () => void) => {
+    // The store says what went wrong, on every screen. Here, only what Undo should hold is put right.
+    act(job, preview).catch((e) => (e instanceof SavedNotShown ? undefined : failed?.()));
   };
+  const forget = (step: { label: string }) => () => setHistory((h) => h.filter((x) => x !== step));
   /** The order after a move, on the list as it is by then; null when there's nothing to move. */
   const orderAfter = (l: Library, ids: string[], beforeId: string | null) => {
     const prev = (l.children.get(c.id) ?? []).map((e) => e.id);
@@ -149,6 +151,7 @@ export default function CollectionScreen() {
         await reorderEntries(db, l, c.id, o.next);
       },
       previewReorder(c.id, (l) => orderAfter(l, ids, beforeId)?.next ?? null),
+      forget(step),
     );
   };
   const pickedInOrder = () => lines().filter((id) => picked.includes(id));
@@ -156,7 +159,7 @@ export default function CollectionScreen() {
     const was = (lib.children.get(c.id) ?? []).filter((e) => ids.includes(e.id));
     const on = was.filter((e) => e.optional).map((e) => e.id);
     const off = was.filter((e) => !e.optional).map((e) => e.id);
-    remember(
+    const step = remember(
       label,
       async (db, l) => {
         await setOptional(db, l, c.id, on, true);
@@ -164,14 +167,14 @@ export default function CollectionScreen() {
       },
       (l) => ({ entries: (l.children.get(c.id) ?? []).filter((e) => ids.includes(e.id)).map((e) => ({ ...e, optional: on.includes(e.id) })) }),
     );
-    run((db, l) => setOptional(db, l, c.id, ids, optional), previewOptional(c.id, ids, optional));
+    run((db, l) => setOptional(db, l, c.id, ids, optional), previewOptional(c.id, ids, optional), forget(step));
   };
   const removeLines = (ids: string[], label: string) => {
     const gone = (lib.children.get(c.id) ?? []).filter((e) => ids.includes(e.id));
     const go = () => {
-      remember(`remove ${label}`, (db) => restoreEntries(db, gone), () => ({ entries: gone }));
+      const step = remember(`remove ${label}`, (db) => restoreEntries(db, gone), () => ({ entries: gone }));
       setPicked((p) => p.filter((id) => !ids.includes(id)));
-      run((db) => removeEntries(db, ids), () => ({ removedEntries: ids }));
+      run((db) => removeEntries(db, ids), () => ({ removedEntries: ids }), forget(step));
     };
     if (Platform.OS === 'web') return go();
     Alert.alert(`Remove ${label}?`, 'Only from this list. The issues stay in your library and anywhere else they appear. Undo brings it back.', [
@@ -215,7 +218,8 @@ export default function CollectionScreen() {
     const last = history[history.length - 1];
     if (!last) return;
     setHistory((h) => h.slice(0, -1));
-    run(last.undo, last.preview);
+    // An Undo that couldn't be saved can be tried again.
+    run(last.undo, last.preview, () => setHistory((h) => [...h, last]));
   };
   const chapters = (lib.children.get(c.id) ?? []).filter((e) => e.heading);
   const pickedLines = (lib.children.get(c.id) ?? []).filter((e) => picked.includes(e.id));
