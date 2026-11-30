@@ -5,7 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { issueTitle } from '@/domain/library';
 import { releaseRadar } from '@/domain/radar';
-import { setIssueStatus } from '@/store/repo';
+import { previewStatus, setIssueStatus } from '@/store/repo';
 import { useStore } from '@/store/store';
 import { Checkbox, Cover, T } from '@/ui/parts';
 import { byDay, DateTile, dayHeading, radarWhere } from '@/ui/release-radar';
@@ -63,7 +63,7 @@ export default function RadarScreen() {
                     {where ? <Text numberOfLines={1} style={T.tiny}>{where}</Text> : null}
                   </View>
                   {tab === 'out' ? (
-                    <Checkbox checked={false} label={`Mark read: ${issueTitle(lib, issue.id)}`} onPress={() => act((d, l) => setIssueStatus(d, l, issue.id, 'read'))} />
+                    <Checkbox checked={false} label={`Mark read: ${issueTitle(lib, issue.id)}`} onPress={() => act((d, l) => setIssueStatus(d, l, issue.id, 'read'), previewStatus(issue.id, 'read'))} />
                   ) : null}
                 </Pressable>
               );

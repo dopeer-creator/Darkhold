@@ -413,6 +413,50 @@ export function blockCount(lib: Library, entries: Entry[]): { read: number; tota
 }
 
 /**
+ * New positions that put a list's lines in this order, moving as few as possible: the longest run already in
+ * order stays put and the rest slot in between. Only when there's no room left between two is it all renumbered.
+ */
+export function planPositions(lines: { id: string; position: number }[], orderedIds: string[]): Map<string, number> {
+  const at = new Map(lines.map((e) => [e.id, e.position]));
+  const ids = orderedIds.filter((id) => at.has(id));
+  const pos = ids.map((id) => at.get(id)!);
+  // Longest strictly rising run of positions (patience sorting): those lines keep theirs.
+  const tails: number[] = [];
+  const before: number[] = [];
+  for (let k = 0; k < pos.length; k++) {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pos[tails[mid]] < pos[k]) lo = mid + 1;
+      else hi = mid;
+    }
+    before[k] = lo ? tails[lo - 1] : -1;
+    tails[lo] = k;
+  }
+  const stay = new Set<number>();
+  for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = before[k]) stay.add(k);
+  const out = new Map<string, number>();
+  for (let k = 0; k < ids.length; ) {
+    if (stay.has(k)) {
+      k++;
+      continue;
+    }
+    let end = k;
+    while (end < ids.length && !stay.has(end)) end++;
+    const low = k > 0 ? pos[k - 1] : null;
+    const high = end < ids.length ? pos[end] : null;
+    const n = end - k;
+    const step = low == null || high == null ? 1024 : (high - low) / (n + 1);
+    const from = low != null ? low : high != null ? high - 1024 * (n + 1) : 0;
+    if (step < 0.0001) return new Map(ids.map((id, j) => [id, (j + 1) * 1024] as const).filter(([id, p]) => at.get(id) !== p));
+    for (let j = 0; j < n; j++) out.set(ids[k + j], from + step * (j + 1));
+    k = end;
+  }
+  return out;
+}
+
+/**
  * The line ids in order after moving `ids` (kept in their order) so they sit just before line `beforeId`
  * (null = at the end). `beforeId` must not be one of the moved lines.
  */

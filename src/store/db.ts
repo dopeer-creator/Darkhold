@@ -191,6 +191,7 @@ export async function putRow(db: SQLiteDatabase, table: Table, data: object, opt
   );
   const args = cols.flatMap((c, k) => (c === 'created_at' && keep ? [row.id, row.id, values[k]] : [values[k]]));
   await db.runAsync(`INSERT OR REPLACE INTO ${table} (${cols.join(',')}) VALUES (${slots.join(',')})`, args as (string | number | null)[]);
+  touch(table, row.id as string);
 }
 
 /**
@@ -209,4 +210,28 @@ export async function getMeta(db: SQLiteDatabase, key: string) {
 
 export async function setMeta(db: SQLiteDatabase, key: string, value: string) {
   await db.runAsync('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', key, value);
+}
+
+/**
+ * Rows written since the screens last caught up. Every write notes its row here (or `touchAll` when it can't say
+ * which), so afterwards only those are read again instead of the whole library.
+ */
+let touched: Map<Table, Set<string>> | 'all' = new Map();
+
+export function touch(table: Table, id: string) {
+  if (touched === 'all') return;
+  const set = touched.get(table);
+  if (set) set.add(id);
+  else touched.set(table, new Set([id]));
+}
+
+export function touchAll() {
+  touched = 'all';
+}
+
+/** What was written since the last call. */
+export function takeTouched() {
+  const out = touched;
+  touched = new Map();
+  return out;
 }

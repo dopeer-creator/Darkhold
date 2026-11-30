@@ -7,7 +7,8 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { creditsSummary, splitNames } from '@/domain/credits';
 import { blockCount, chapterSpots, collectionStatus, coverFor, headingSections, issueTitle, lastRead, moveLines, nextUp, notOutYet, type Piece, progress, READING_KINDS, rereadNumber, rereadSince, sectionLines, shownProgress, stepTargets, timesRead, type Library, walk } from '@/domain/library';
 import type { Collection, Entry, Review } from '@/domain/types';
-import { deleteCollection, removeEntries, reorderEntries, restoreEntries, setOptional, startReading, startReread, stopReading, stopReread, toggleRereadInList, updateCollection } from '@/store/repo';
+import type { Preview } from '@/store/live';
+import { deleteCollection, previewOptional, previewReorder, removeEntries, reorderEntries, restoreEntries, setOptional, startReading, startReread, stopReading, stopReread, toggleRereadInList, updateCollection } from '@/store/repo';
 import { useStore } from '@/store/store';
 import { BackIcon, ChevronDown, ChevronRight, ChevronUp, GripIcon, MoreIcon, PlusIcon } from '@/ui/icons';
 import { type SheetContent, type SheetItem, useActionSheet } from '@/ui/action-sheet';
@@ -55,13 +56,12 @@ export default function CollectionScreen() {
   const [editing, setEditing] = useState(false);
   // Editing the order in place: what's selected, what Undo takes back, the card just held, closed chapters.
   const [picked, setPicked] = useState<string[]>([]);
-  const [history, setHistory] = useState<{ label: string; undo: Job }[]>([]);
+  const [history, setHistory] = useState<{ label: string; undo: Job; preview?: Preview }[]>([]);
   const [flash, setFlash] = useState<string | null>(null);
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   const actionSheet = useActionSheet();
   const insets = useSafeAreaInsets();
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const queue = useRef<Promise<void>>(Promise.resolve());
   const fill = useFillDetails();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const contentRef = useRef<ComponentRef<typeof View>>(null);
@@ -107,55 +107,71 @@ export default function CollectionScreen() {
 
   // ── Editing the order in place ──
   const lines = () => (lib.children.get(c.id) ?? []).map((e) => e.id);
-  const remember = (label: string, undo: Job) => setHistory((h) => [...h.slice(-29), { label, undo }]);
-  /**
-   * Edits run one after another, each on the list as it is by then, so quick taps build on each other
-   * instead of racing (two writes at once also fail: "cannot start a transaction within a transaction").
-   */
-  const run = (job: Job) => {
-    queue.current = queue.current.then(() => act(job)).then(
-      () => undefined,
-      (e) => Alert.alert('Couldn’t change the order', e instanceof Error ? e.message : String(e)),
-    );
+  const remember = (label: string, undo: Job, preview?: Preview) => {
+    const step = { label, undo, preview };
+    setHistory((h) => [...h.slice(-29), step]);
+    return step;
   };
-  const moveTo = (ids: string[], beforeId: string | null, label: string) =>
-    run(async (db, l) => {
-      const entries = l.children.get(c.id) ?? [];
-      const prev = entries.map((e) => e.id);
-      if (beforeId != null && !prev.includes(beforeId)) return;
-      const next = moveLines(prev, ids.filter((id) => prev.includes(id)), beforeId);
-      if (next.join() === prev.join()) return;
-      remember(label, (d, l2) => reorderEntries(d, l2, c.id, prev));
-      // A card moved into a closed chapter opens it, so you see where it went.
-      const byId = new Map(entries.map((e) => [e.id, e]));
-      if (!byId.get(ids[0])?.heading) {
-        for (let k = next.indexOf(ids[0]) - 1; k >= 0; k--) {
-          const h = byId.get(next[k]);
-          if (h?.heading) {
-            setFolded((f) => ({ ...f, [h.id]: false }));
-            break;
-          }
+  /** Saves one edit. Edits are saved in turn, each on the list as it is by then, and show at once. */
+  const run = (job: Job, preview?: Preview) => {
+    act(job, preview).catch((e) => Alert.alert('Couldn’t change the order', e instanceof Error ? e.message : String(e)));
+  };
+  /** The order after a move, on the list as it is by then; null when there's nothing to move. */
+  const orderAfter = (l: Library, ids: string[], beforeId: string | null) => {
+    const prev = (l.children.get(c.id) ?? []).map((e) => e.id);
+    if (beforeId != null && !prev.includes(beforeId)) return null;
+    const next = moveLines(prev, ids.filter((x) => prev.includes(x)), beforeId);
+    return next.join() === prev.join() ? null : { prev, next };
+  };
+  const moveTo = (ids: string[], beforeId: string | null, label: string) => {
+    const now = orderAfter(lib, ids, beforeId);
+    if (!now) return;
+    // A card moved into a closed chapter opens it, so you see where it went.
+    const byId = new Map((lib.children.get(c.id) ?? []).map((e) => [e.id, e]));
+    if (!byId.get(ids[0])?.heading) {
+      for (let k = now.next.indexOf(ids[0]) - 1; k >= 0; k--) {
+        const h = byId.get(now.next[k]);
+        if (h?.heading) {
+          setFolded((f) => ({ ...f, [h.id]: false }));
+          break;
         }
       }
-      await reorderEntries(db, l, c.id, next);
-    });
+    }
+    // What Undo goes back to: the order when this move was saved (or, until then, the one on screen).
+    let prev = now.prev;
+    const step = remember(label, (d, l2) => reorderEntries(d, l2, c.id, prev), previewReorder(c.id, () => prev));
+    run(
+      async (db, l) => {
+        const o = orderAfter(l, ids, beforeId);
+        // Nothing to do after all: there's nothing to undo either.
+        if (!o) return setHistory((h) => h.filter((x) => x !== step));
+        prev = o.prev;
+        await reorderEntries(db, l, c.id, o.next);
+      },
+      previewReorder(c.id, (l) => orderAfter(l, ids, beforeId)?.next ?? null),
+    );
+  };
   const pickedInOrder = () => lines().filter((id) => picked.includes(id));
   const setLinesOptional = (ids: string[], optional: boolean, label: string) => {
     const was = (lib.children.get(c.id) ?? []).filter((e) => ids.includes(e.id));
     const on = was.filter((e) => e.optional).map((e) => e.id);
     const off = was.filter((e) => !e.optional).map((e) => e.id);
-    remember(label, async (db, l) => {
-      await setOptional(db, l, c.id, on, true);
-      await setOptional(db, l, c.id, off, false);
-    });
-    run((db, l) => setOptional(db, l, c.id, ids, optional));
+    remember(
+      label,
+      async (db, l) => {
+        await setOptional(db, l, c.id, on, true);
+        await setOptional(db, l, c.id, off, false);
+      },
+      (l) => ({ entries: (l.children.get(c.id) ?? []).filter((e) => ids.includes(e.id)).map((e) => ({ ...e, optional: on.includes(e.id) })) }),
+    );
+    run((db, l) => setOptional(db, l, c.id, ids, optional), previewOptional(c.id, ids, optional));
   };
   const removeLines = (ids: string[], label: string) => {
     const gone = (lib.children.get(c.id) ?? []).filter((e) => ids.includes(e.id));
     const go = () => {
-      remember(`remove ${label}`, (db) => restoreEntries(db, gone));
+      remember(`remove ${label}`, (db) => restoreEntries(db, gone), () => ({ entries: gone }));
       setPicked((p) => p.filter((id) => !ids.includes(id)));
-      run((db) => removeEntries(db, ids));
+      run((db) => removeEntries(db, ids), () => ({ removedEntries: ids }));
     };
     if (Platform.OS === 'web') return go();
     Alert.alert(`Remove ${label}?`, 'Only from this list. The issues stay in your library and anywhere else they appear. Undo brings it back.', [
@@ -199,7 +215,7 @@ export default function CollectionScreen() {
     const last = history[history.length - 1];
     if (!last) return;
     setHistory((h) => h.slice(0, -1));
-    run(last.undo);
+    run(last.undo, last.preview);
   };
   const chapters = (lib.children.get(c.id) ?? []).filter((e) => e.heading);
   const pickedLines = (lib.children.get(c.id) ?? []).filter((e) => picked.includes(e.id));

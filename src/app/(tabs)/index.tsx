@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { activeRoots, byLatestRead, connections, coverFor, issueTitle, nextUp, progress, rootsWithStatus, stats, issueCover } from '@/domain/library';
 import { isPageBook, pagesSince, shelfProgress } from '@/domain/pages';
 import { daysAgo, saveReview, startReading } from '@/store/repo';
-import { useStore } from '@/store/store';
+import { useStore, useSync } from '@/store/store';
 import { FinishedCard } from '@/ui/finished-card';
 import { KeyboardScroll } from '@/ui/keyboard-scroll';
 import { ReleaseRadar } from '@/ui/release-radar';
@@ -17,7 +17,8 @@ import { TopBar } from '@/ui/top-bar';
 import { useCoverViewer } from '@/ui/cover-viewer';
 
 export default function Home() {
-  const { lib, readLog, sync, ready, act, finished, dismissFinished, words: w, mode } = useStore();
+  const { lib, readLog, ready, act, finished, dismissFinished, words: w, mode } = useStore();
+  const sync = useSync();
   const showCover = useCoverViewer();
   const roots = useMemo(() => byLatestRead(lib, activeRoots(lib), readLog), [lib, readLog]);
   const totals = useMemo(() => stats(lib), [lib]);

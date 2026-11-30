@@ -115,7 +115,12 @@ export default function History() {
 
   const loggedIds = new Set(readLog.map((l) => l.issue_id));
   const undated = [...lib.issues.values()].filter((i) => i.status === 'read' && !loggedIds.has(i.id)).length;
-  const runs = [...lib.collections.values()].filter((c) => !(lib.parents.get(c.id) ?? []).length && readLog.some((l) => rootsOf(lib, l.issue_id).includes(c.id)));
+  // The top-level lists something you've read sits in, each issue followed up once.
+  const runs = useMemo(() => {
+    const within = new Set<string>();
+    for (const id of new Set(readLog.map((l) => l.issue_id))) for (const r of rootsOf(lib, id)) within.add(r);
+    return [...lib.collections.values()].filter((c) => within.has(c.id) && !(lib.parents.get(c.id) ?? []).length);
+  }, [lib, readLog]);
 
   const goMonth = (next: Month) => {
     setMonth(next);

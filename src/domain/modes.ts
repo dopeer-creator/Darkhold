@@ -1,5 +1,5 @@
 import type { Library } from './library';
-import type { Collection, Entry, Format, ReadLog, Series } from './types';
+import type { Collection, Entry, Format, Issue, ReadLog, Series } from './types';
 
 /** A series' or list's mode. Anything from before books and manga is a comic. */
 export const formatOf = (x: Pick<Series, 'format'> | Pick<Collection, 'format'> | undefined | null): Format => x?.format ?? 'comic';
@@ -9,6 +9,33 @@ export const formatOf = (x: Pick<Series, 'format'> | Pick<Collection, 'format'> 
  * reviews and rereads between them. Every screen works on this, so Books Darkhold never shows a comic.
  */
 export function scopeLibrary(lib: Library, mode: Format): Library {
+  const last = lastScope.get(mode);
+  // A tick changes issues (and perhaps rereads), nothing else: no issue came or went, so only those are filtered again.
+  if (last && lib.issues.size === last.lib.issues.size && (Object.keys(lib) as (keyof Library)[]).every((k) => k === 'issues' || k === 'rereads' || lib[k] === last.lib[k])) {
+    let same = true;
+    const issues = new Map<string, Issue>();
+    for (const [id, i] of lib.issues) {
+      const was = last.lib.issues.get(id);
+      if (!was || was.series_id !== i.series_id) {
+        same = false;
+        break;
+      }
+      if (last.out.issues.has(id)) issues.set(id, i);
+    }
+    if (same) {
+      const out: Library = { ...last.out, issues, rereads: lib.rereads === last.lib.rereads ? last.out.rereads : new Map([...lib.rereads].filter(([k]) => issues.has(k))) };
+      lastScope.set(mode, { lib, out });
+      return out;
+    }
+  }
+  const out = scopeAll(lib, mode);
+  lastScope.set(mode, { lib, out });
+  return out;
+}
+
+const lastScope = new Map<Format, { lib: Library; out: Library }>();
+
+function scopeAll(lib: Library, mode: Format): Library {
   const series = new Map([...lib.series].filter(([, s]) => formatOf(s) === mode));
   const issues = new Map([...lib.issues].filter(([, i]) => series.has(i.series_id)));
   const collections = new Map([...lib.collections].filter(([, c]) => formatOf(c) === mode));

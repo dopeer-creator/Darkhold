@@ -14,7 +14,7 @@ import { getComicVineKey, setComicVineKey, testComicVineKey } from '@/lib/comicv
 import { getInstagramAppId, setInstagramAppId } from '@/lib/share-review';
 import { exportFile, today } from '@/store/repo';
 import { supabaseConfigured } from '@/lib/supabase';
-import { useStore } from '@/store/store';
+import { useStore, useSync } from '@/store/store';
 import { BackIcon } from '@/ui/icons';
 import { GhostButton, SectionTitle, T } from '@/ui/parts';
 import { relativeDay } from '@/ui/format';
@@ -25,7 +25,8 @@ import { FORMATS } from '@/domain/types';
 
 /** Profile and settings: who is signed in, sync, and signing out to switch accounts. */
 export default function Settings() {
-  const { session, sync, syncNow, signOut, lib, readLog, job, findCovers: startCovers, fillDetailsFor, stopJob, mode, setMode } = useStore();
+  const sync = useSync();
+  const { session, syncNow, signOut, lib, readLog, job, findCovers: startCovers, fillDetailsFor, stopJob, mode, setMode } = useStore();
   const [backupStatus, setBackupStatus] = useState('');
   const [igId, setIgId] = useState('');
   const [savedIgId, setSavedIgId] = useState<string | null>(null);

@@ -8,7 +8,7 @@ import { issueTitle, notOutYet, issueCover } from '@/domain/library';
 import type { Issue, IssueStatus } from '@/domain/types';
 import { findVolume, getComicVineKey, volumeCovers } from '@/lib/comicvine';
 import { WIKIS, wikiFor } from '@/lib/wikis';
-import { daysAgo, logReread, removeReread, saveReview, mergeSeries, moveIssue, removeEntry, setIssueStatus, setOptional, setReadDate, setRelease, today, updateIssue, updateSeries } from '@/store/repo';
+import { daysAgo, logReread, removeReread, saveReview, mergeSeries, moveIssue, previewOptional, previewStatus, removeEntry, setIssueStatus, setOptional, setReadDate, setRelease, today, updateIssue, updateSeries } from '@/store/repo';
 import { useStore } from '@/store/store';
 import { BackIcon } from '@/ui/icons';
 import { KeyboardScroll } from '@/ui/keyboard-scroll';
@@ -181,7 +181,7 @@ export default function IssueScreen() {
                     if (issue.status === st.key) return;
                     // Leaving Read asks first: it removes the read date and rereads from History.
                     if (issue.status === 'read') return readTick.askUnread(issue.id);
-                    act((d, l) => setIssueStatus(d, l, issue.id, st.key, st.key === 'read' ? null : undefined));
+                    act((d, l) => setIssueStatus(d, l, issue.id, st.key, st.key === 'read' ? null : undefined), previewStatus(issue.id, st.key, st.key === 'read' ? null : undefined));
                   }}
                   style={[s.segItem, issue.status === st.key ? { backgroundColor: '#2C2C31' } : null]}>
                   <Text style={[T.small, issue.status === st.key ? { color: C.text, fontFamily: F.semibold } : null]}>{st.label}</Text>
@@ -400,7 +400,7 @@ export default function IssueScreen() {
           {entry && parentColl ? (
             <GhostButton
               label={lineOptional ? `Make it required in ${parentColl.title}` : `Optional in ${parentColl.title}`}
-              onPress={() => act((d, l) => setOptional(d, l, parentColl.id, [entry], !lineOptional))}
+              onPress={() => act((d, l) => setOptional(d, l, parentColl.id, [entry], !lineOptional), previewOptional(parentColl.id, [entry], !lineOptional))}
             />
           ) : null}
           {entry && parentColl ? (

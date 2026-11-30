@@ -1,6 +1,6 @@
 import type { Session } from '@supabase/supabase-js';
 import { useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
 import { creditsSummary } from '@/domain/credits';
@@ -10,8 +10,9 @@ import { releaseRadar } from '@/domain/radar';
 import { FORMATS, type Format, type ReadLog } from '@/domain/types';
 import { fetchMissingCovers, fillDetails, getComicVineKey, setRequestGate } from '@/lib/comicvine';
 import { supabase, supabaseConfigured } from '@/lib/supabase';
-import { getMeta, setMeta, TABLES } from './db';
-import { loadSnapshot, setCurrentFormat, updateCollection, type Snapshot } from './repo';
+import { getMeta, setMeta, TABLES, touchAll } from './db';
+import { Live, type Preview, type Snapshot } from './live';
+import { loadSnapshot, setCurrentFormat, updateCollection } from './repo';
 import { keepSchedules } from './schedule';
 import { syncNow } from './sync';
 
@@ -34,9 +35,11 @@ interface Store {
   ready: boolean;
   /** undefined while checking; null when signed out. */
   session: Session | null | undefined;
-  sync: SyncState;
-  /** Runs a change against the phone copy, refreshes every screen, then uploads shortly after. */
-  act: <R>(fn: (db: SQLiteDatabase, lib: Library) => Promise<R>) => Promise<R>;
+  /**
+   * Runs a change against the phone copy, updates the screens, then uploads shortly after. Changes are saved one at
+   * a time. With a preview, the screens show it at once instead of after it's saved. Never call `act` inside `act`.
+   */
+  act: <R>(fn: (db: SQLiteDatabase, lib: Library) => Promise<R>, preview?: Preview) => Promise<R>;
   syncNow: () => Promise<void>;
   signOut: () => Promise<void>;
   /** The running (or last finished) Comic Vine job. */
@@ -53,6 +56,10 @@ interface Store {
 }
 
 const Ctx = createContext<Store | null>(null);
+/** Apart from the rest: it changes several times per sync, and only the few places that show it should redraw. */
+const SyncCtx = createContext<SyncState>({ state: 'idle' });
+/** Apart from the rest too: the tabs only need to know whether you're signed in. */
+const SessionCtx = createContext<Session | null | undefined>(undefined);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const db = useSQLiteContext();
@@ -62,7 +69,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const running = useRef(false);
   const again = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const snapRef = useRef<Snapshot | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [finished, setFinished] = useState<string[]>([]);
   const jobRunning = useRef(false);
@@ -103,31 +109,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
-  const refresh = useCallback(async () => {
-    const prev = snapRef.current;
-    const next = await loadSnapshot(db);
-    snapRef.current = next;
-    setSnap(next);
-    // A list switched to Reading now that this change finished: Home shows a little celebration.
-    if (prev) {
+  // The library in memory. It tells the screens what to show, now and after every change.
+  const [live] = useState(() => {
+    let shown: Snapshot | null = null;
+    return new Live(db, (next) => {
+      const prev = shown;
+      shown = next;
+      setSnap(next);
+      // A list switched to Reading now that this change finished: Home shows a little celebration.
+      if (!prev || prev.lib === next.lib) return;
       const done = [...prev.lib.collections.values()]
         .filter((c) => c.reading_now && !c.on_hold && collectionStatus(prev.lib, c.id) === 'reading' && collectionStatus(next.lib, c.id) === 'completed')
         .map((c) => c.id);
       if (done.length) setFinished((f) => [...f, ...done.filter((id) => !f.includes(id))]);
-    }
-  }, [db]);
+    });
+  });
+  const refresh = useCallback(() => live.refresh(), [live]);
 
   useEffect(() => {
-    let alive = true;
-    loadSnapshot(db).then((next) => {
-      if (!alive) return;
-      snapRef.current = next;
-      setSnap(next);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [db]);
+    live.start();
+  }, [live]);
 
   useEffect(() => {
     if (!supabaseConfigured) return;
@@ -148,21 +149,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       again.current = false;
       setSync((s) => ({ ...s, state: 'syncing' }));
       try {
-        await syncNow(db);
+        await syncNow(db, (job) => live.alone(job));
         setSync({ state: 'idle', at: new Date().toISOString() });
         await refresh();
         // Manga schedules: the next chapter on Release radar, and AniList's word on a hiatus (once a day).
-        if (snapRef.current && (await keepSchedules(db, snapRef.current.lib))) {
-          await refresh();
-          again.current = true;
-        }
+        if (await live.act((d, l) => keepSchedules(d, l))) again.current = true;
       } catch (e) {
         setSync({ state: 'error', message: e instanceof Error ? e.message : String(e) });
         break;
       }
     } while (again.current);
     running.current = false;
-  }, [db, session, refresh]);
+  }, [db, live, session, refresh]);
 
   // Sync on sign-in and whenever the app comes back to the front.
   useEffect(() => {
@@ -177,15 +175,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [runSync]);
 
   const act = useCallback(
-    async <R,>(fn: (db: SQLiteDatabase, lib: Library) => Promise<R>) => {
-      const current = snapRef.current ?? (await loadSnapshot(db));
-      const result = await fn(db, current.lib);
-      await refresh();
+    async <R,>(fn: (db: SQLiteDatabase, lib: Library) => Promise<R>, preview?: Preview) => {
+      const result = await live.act(fn, preview);
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(runSync, 1500);
       return result;
     },
-    [db, refresh, runSync],
+    [live, runSync],
   );
 
   /** Runs one long Comic Vine job. Screens refresh every few seconds, so covers show up as they're found. */
@@ -204,7 +200,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       };
       try {
-        const current = snapRef.current ?? (await loadSnapshot(db));
+        const current = await live.current();
         // Comic Vine jobs only ever look at comics.
         const summary = await work(db, scopeLibrary(current.lib, 'comic'), progress, () => jobStop.current);
         setJob({ ...start, busy: false, status: summary });
@@ -218,7 +214,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return true;
     },
-    [db, refresh, runSync],
+    [db, live, refresh, runSync],
   );
 
   const findCovers = useCallback(async () => {
@@ -270,12 +266,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     await supabase.auth.signOut();
-    for (const t of TABLES) await db.runAsync(`DELETE FROM ${t}`);
+    await live.alone(async () => {
+      for (const t of TABLES) await db.runAsync(`DELETE FROM ${t}`);
+      touchAll();
+    });
     // The library and sync markers go; this phone's own settings stay (your Comic Vine and Google Books keys,
     // which sources are on, and the mode), so signing back in doesn't mean typing keys again.
     await db.runAsync("DELETE FROM meta WHERE key NOT IN ('comicvine_key', 'gb:key', 'mode') AND key NOT LIKE 'src:%'");
     await refresh();
-  }, [db, refresh]);
+  }, [db, live, refresh]);
 
   const fullLib = snap?.lib ?? EMPTY;
   const scoped = useMemo(() => scopeLibrary(fullLib, mode), [fullLib, mode]);
@@ -296,7 +295,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     news,
     ready: !!snap,
     session,
-    sync,
     act,
     syncNow: runSync,
     signOut,
@@ -308,7 +306,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     finished,
     dismissFinished,
   };
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={value}>
+      <SessionCtx.Provider value={session}>
+        <SyncCtx.Provider value={sync}>{children}</SyncCtx.Provider>
+      </SessionCtx.Provider>
+    </Ctx.Provider>
+  );
+}
+
+/** Who's signed in: undefined while checking, null when nobody is. */
+export const useSession = () => useContext(SessionCtx);
+
+/** How syncing is going. */
+export const useSync = () => useContext(SyncCtx);
+
+/**
+ * Holds what's inside to the library it last showed while it's out of sight, so a tick elsewhere doesn't redraw it.
+ * 'live' shows every change at once; 'soon' catches up a moment later, in the background (the tabs next to the one
+ * you're on, ready to swipe to); 'paused' waits until it's needed again.
+ */
+export function StoreView({ mode, children }: { mode: 'live' | 'soon' | 'paused'; children: ReactNode }) {
+  const now = useContext(Ctx);
+  const [kept, setKept] = useState(now);
+  const [caughtUp, setCaughtUp] = useState(true);
+  if (mode === 'live' && caughtUp && kept !== now) setKept(now);
+  if (mode !== 'live' && caughtUp && kept !== now) setCaughtUp(false);
+  useEffect(() => {
+    if (mode === 'paused' || (kept === now && caughtUp)) return;
+    // Coming back into view: let the screen change happen first, then catch up.
+    const t = setTimeout(
+      () =>
+        startTransition(() => {
+          setKept(now);
+          setCaughtUp(true);
+        }),
+      mode === 'live' ? 30 : 500,
+    );
+    return () => clearTimeout(t);
+  }, [mode, kept, now, caughtUp]);
+  return <Ctx.Provider value={mode === 'live' && caughtUp ? now : kept}>{children}</Ctx.Provider>;
 }
 
 const EMPTY: Library = { series: new Map(), issues: new Map(), collections: new Map(), children: new Map(), parents: new Map(), slicedInto: new Map(), links: [], reviews: new Map(), rereads: new Map(), pageLog: new Map(), pageNotes: new Map() };

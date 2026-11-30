@@ -4,7 +4,7 @@ import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'rea
 
 import { WORDS } from '@/domain/modes';
 import { FORMATS, type Format } from '@/domain/types';
-import { useStore } from '@/store/store';
+import { useStore, useSync } from '@/store/store';
 import { T } from '@/ui/parts';
 import { C, F } from '@/ui/theme';
 
@@ -13,7 +13,8 @@ import { C, F } from '@/ui/theme';
  * The profile button opens a small menu: which Darkhold you're in (Comics, Manga, Books), and Profile.
  */
 export function TopBar({ title, brand, back, right }: { title: string; brand?: boolean; back?: boolean; right?: ReactNode }) {
-  const { sync, session, mode, news } = useStore();
+  const sync = useSync();
+  const { session, mode, news } = useStore();
   const [menu, setMenu] = useState(false);
   const failed = sync.state === 'error';
   const elsewhere = FORMATS.filter((f) => f !== mode && news[f] > 0);
@@ -56,7 +57,8 @@ const HINT: Record<Format, string> = { comic: 'issues', manga: 'chapters', book:
 
 /** Drops from the profile button on any page: switch between Comics, Manga and Books Darkhold, or open Profile. */
 function ModeMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { mode, setMode, news, sync, session } = useStore();
+  const sync = useSync();
+  const { mode, setMode, news, session } = useStore();
   const pick = (f: Format) => {
     onClose();
     if (f !== mode) {

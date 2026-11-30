@@ -2,12 +2,13 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { walk, type Library } from '@/domain/library';
 import type { PageNote } from '@/domain/types';
-import { putRow } from './db';
+import { putRow, touch } from './db';
 import { newId, setIssueStatus, today } from './repo';
 
 const softDelete = async (db: SQLiteDatabase, table: 'page_log' | 'page_notes', id: string) => {
   const now = new Date().toISOString();
   await db.runAsync(`UPDATE ${table} SET deleted_at = ?, updated_at = ?, dirty = 1 WHERE id = ?`, now, now, id);
+  touch(table, id);
 };
 
 /**

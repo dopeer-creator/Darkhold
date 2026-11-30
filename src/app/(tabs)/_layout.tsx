@@ -5,7 +5,7 @@ import { Animated, Easing, PanResponder, Pressable, StyleSheet, Text, useWindowD
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { supabaseConfigured } from '@/lib/supabase';
-import { useStore } from '@/store/store';
+import { StoreView, useSession } from '@/store/store';
 import { ClockIcon, HomeIcon, LibraryIcon, PlusIcon, StarIcon } from '@/ui/icons';
 import { C, F } from '@/ui/theme';
 
@@ -39,6 +39,8 @@ const NAMES = ['index', 'library', 'history', 'reviews'] as const;
 function PagedTabs() {
   const path = usePathname();
   const focused = Math.max(0, ORDER.indexOf(path as (typeof ORDER)[number]));
+  // False while a list, an issue or another page covers the tabs.
+  const onTop = (ORDER as readonly string[]).includes(path);
   // The pages' own width (the app can sit in a narrower column than the window, on a computer).
   const window = useWindowDimensions();
   const [measured, setMeasured] = useState(0);
@@ -105,7 +107,7 @@ function PagedTabs() {
         importantForAccessibility={isFocused ? 'auto' : 'no-hide-descendants'}
         style={[StyleSheet.absoluteFill, { backgroundColor: C.bg, transform: [{ translateX: Animated.add(pos, (index - focused) * width) }] }]}
       >
-        {descriptor.render()}
+        <StoreView mode={!onTop ? 'paused' : isFocused ? 'live' : 'soon'}>{descriptor.render()}</StoreView>
       </Animated.View>
     );
   };
@@ -118,7 +120,7 @@ function PagedTabs() {
 }
 
 export default function TabsLayout() {
-  const { session } = useStore();
+  const session = useSession();
   const insets = useSafeAreaInsets();
   if (supabaseConfigured && session === undefined) return <View style={{ flex: 1, backgroundColor: C.bg }} />;
   if (supabaseConfigured && session === null) return <Redirect href="/login" />;

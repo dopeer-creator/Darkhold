@@ -3,10 +3,11 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { ExportFile } from '@/domain/importer';
 import { planImport } from '@/domain/importer';
-import { buildLibrary, canSlice, cannotNest, positionBetween, walk, type Library } from '@/domain/library';
+import { canSlice, cannotNest, planPositions, positionBetween, walk, type Library } from '@/domain/library';
 import type { BlockKind, ResolvedLine } from '@/domain/parser';
-import type { Collection, Entry, Format, Issue, IssueStatus, Kind, Link, LinkKind, PageLog, PageNote, ReadLog, Review, Series, Verdict } from '@/domain/types';
-import { COLUMNS, putRow, TABLES, type Table } from './db';
+import type { Collection, Entry, Format, Issue, IssueStatus, Kind, Link, LinkKind, Review, Series, Verdict } from '@/domain/types';
+import { putRow, TABLES, touch, touchAll, type Table } from './db';
+import { loadRows, snapshotOf, type Preview, type Snapshot } from './live';
 
 export const newId = () => randomUUID();
 /** A local day as "YYYY-MM-DD": today, or n days ago. */
@@ -24,47 +25,14 @@ export const setCurrentFormat = (f: Format) => {
 };
 export const getCurrentFormat = () => currentFormat;
 
-const live = <T>(db: SQLiteDatabase, table: Table) =>
-  db.getAllAsync<T>(`SELECT ${COLUMNS[table].join(',')} FROM ${table} WHERE deleted_at IS NULL`);
-
-export interface Snapshot {
-  lib: Library;
-  readLog: ReadLog[];
-}
-
+/** The whole library, read fresh from the phone's copy. */
 export async function loadSnapshot(db: SQLiteDatabase): Promise<Snapshot> {
-  const [series, issues, collections, entries, links, reviews, readLog, pageLog, pageNotes] = await Promise.all([
-    live<Series & { release_paused?: number | boolean }>(db, 'series'),
-    live<Issue & { upcoming?: number | boolean }>(db, 'issues'),
-    live<Collection & { on_hold: number | boolean; ongoing: number | boolean; planned?: number | boolean; reading_now?: number | boolean; owned?: number | boolean }>(db, 'collections'),
-    live<Entry & { optional?: number | boolean }>(db, 'entries'),
-    live<Link>(db, 'links'),
-    live<Review>(db, 'reviews'),
-    // With updated_at: the moment it was ticked, so same-day reads come out newest first.
-    db.getAllAsync<ReadLog & { updated_at: string | null; reread?: number | boolean }>(`SELECT ${COLUMNS.read_log.join(',')}, updated_at FROM read_log WHERE deleted_at IS NULL`),
-    live<PageLog & { start?: number | boolean }>(db, 'page_log'),
-    live<PageNote & { starred?: number | boolean }>(db, 'page_notes'),
-  ]);
-  return {
-    lib: buildLibrary({
-      series: series.map((x) => ({ ...x, release_paused: !!x.release_paused })),
-      issues: issues.map((i) => ({ ...i, upcoming: !!i.upcoming })),
-      collections: collections.map((c) => ({ ...c, on_hold: !!c.on_hold, ongoing: !!c.ongoing, planned: !!c.planned, reading_now: !!c.reading_now, owned: !!c.owned })),
-      entries: entries.map((e) => ({ ...e, optional: !!e.optional })),
-      links,
-      reviews,
-      readLog: readLog.map((l) => ({ ...l, reread: !!l.reread })),
-      pageLog: pageLog.map((l) => ({ ...l, start: !!l.start })),
-      pageNotes: pageNotes.map((n) => ({ ...n, starred: !!n.starred })),
-    }),
-    readLog: readLog
-      .sort((a, b) => (b.read_on ?? '').localeCompare(a.read_on ?? '') || (b.updated_at ?? '').localeCompare(a.updated_at ?? ''))
-      .map(({ updated_at: _ignored, ...l }) => ({ ...l, reread: !!l.reread })),
-  };
+  return snapshotOf(await loadRows(db));
 }
 
 async function softDelete(db: SQLiteDatabase, table: Table, id: string) {
   await db.runAsync(`UPDATE ${table} SET deleted_at = ?, updated_at = ?, dirty = 1 WHERE id = ?`, new Date().toISOString(), new Date().toISOString(), id);
+  touch(table, id);
 }
 
 /**
@@ -73,16 +41,23 @@ async function softDelete(db: SQLiteDatabase, table: Table, id: string) {
  */
 export type ReadDate = string | null | undefined;
 
+/** The issue with a new status and the date that goes with it. */
+function statusRow(issue: Issue, status: IssueStatus, date: ReadDate): Issue {
+  if (status !== 'read') return { ...issue, status, completed_at: null, date_precision: 'unknown', upcoming: status === 'reading' ? false : issue.upcoming };
+  const day = date === undefined ? today() : date;
+  return { ...issue, status, completed_at: day, date_precision: day ? 'day' : 'unknown', upcoming: false };
+}
+
 /** Sets one issue's status (and read date) without opening a transaction. */
 async function applyStatus(db: SQLiteDatabase, issue: Issue, status: IssueStatus, date: ReadDate) {
   const logs = await db.getAllAsync<{ id: string; reread: number }>('SELECT id, reread FROM read_log WHERE issue_id = ? AND deleted_at IS NULL ORDER BY reread, read_on DESC', issue.id);
   if (status !== 'read') {
-    await putRow(db, 'issues', { ...issue, status, completed_at: null, date_precision: 'unknown', upcoming: status === 'reading' ? false : issue.upcoming });
+    await putRow(db, 'issues', statusRow(issue, status, date));
     for (const l of logs) await softDelete(db, 'read_log', l.id);
     return;
   }
   const day = date === undefined ? today() : date;
-  await putRow(db, 'issues', { ...issue, status, completed_at: day, date_precision: day ? 'day' : 'unknown', upcoming: false });
+  await putRow(db, 'issues', statusRow(issue, status, date));
   // One first-read history line per issue: move it to the new day, or drop it when the date is unknown. Rereads stay.
   const firsts = logs.filter((l) => !l.reread);
   const [keep, ...extra] = firsts;
@@ -143,15 +118,37 @@ export async function markCollection(db: SQLiteDatabase, lib: Library, collectio
 
 /** Puts a collection's lines in the given order (ids of its entries, first to last). */
 export async function reorderEntries(db: SQLiteDatabase, lib: Library, parentId: string, orderedIds: string[]) {
-  const byId = new Map((lib.children.get(parentId) ?? []).map((e) => [e.id, e]));
+  const moved = reordered(lib, parentId, orderedIds);
+  if (!moved.length) return;
   await db.withTransactionAsync(async () => {
-    for (let k = 0; k < orderedIds.length; k++) {
-      const e = byId.get(orderedIds[k]);
-      const position = (k + 1) * 1024;
-      if (e && e.position !== position) await putRow(db, 'entries', { ...e, position });
-    }
+    for (const e of moved) await putRow(db, 'entries', e);
   });
 }
+
+/** The lines that get a new position when a list is put in this order: only the ones that moved, where possible. */
+function reordered(lib: Library, parentId: string, orderedIds: string[]): Entry[] {
+  const list = lib.children.get(parentId) ?? [];
+  const at = planPositions(list, orderedIds);
+  return list.filter((e) => at.has(e.id)).map((e) => ({ ...e, position: at.get(e.id)! }));
+}
+
+/** How a new order looks before it's saved. */
+export const previewReorder = (parentId: string, orderedIds: (lib: Library) => string[] | null): Preview => (lib) => {
+  const ids = orderedIds(lib);
+  return ids && { entries: reordered(lib, parentId, ids) };
+};
+
+/** How a tick looks before it's saved: what `setIssueStatus` will write for the issue. */
+export const previewStatus = (issueId: string, status: IssueStatus, date?: ReadDate): Preview => (lib) => {
+  const issue = lib.issues.get(issueId);
+  if (!issue || (issue.status === status && date === undefined)) return null;
+  return { issues: [statusRow(issue, status, date)] };
+};
+
+/** How lines look before being made optional (or counted again). */
+export const previewOptional = (parentId: string, entryIds: string[], optional: boolean): Preview => (lib) => ({
+  entries: (lib.children.get(parentId) ?? []).filter((e) => entryIds.includes(e.id)).map((e) => ({ ...e, optional })),
+});
 
 /** Removes several lines at once (e.g. a whole slice block) from a collection. */
 export async function removeEntries(db: SQLiteDatabase, entryIds: string[]) {
@@ -609,6 +606,8 @@ export async function mergeSeries(db: SQLiteDatabase, lib: Library, fromId: stri
         }
       }
       await db.runAsync('UPDATE read_log SET issue_id = ?, updated_at = ?, dirty = 1 WHERE issue_id = ? AND deleted_at IS NULL', keep.id, new Date().toISOString(), issue.id);
+      // Its history lines aren't known by id here.
+      touchAll();
       for (const l of lib.links) {
         if (l.from_issue_id === issue.id) await putRow(db, 'links', { ...l, from_issue_id: keep.id });
         if (l.to_issue_id === issue.id) await putRow(db, 'links', { ...l, to_issue_id: keep.id });
