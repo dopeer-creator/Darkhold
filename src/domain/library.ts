@@ -395,6 +395,24 @@ export function moveUnits(units: Unit[], picked: number[], slot: number): string
 }
 
 /**
+ * How far along a card of consecutive issues is. An optional issue counts once read; a card that's all optional
+ * counts everything. A mostly optional card (an optional event with a tie-in or two added as essential) counts
+ * everything too once you've read one of its optional issues, so it isn't done while the rest of the event is
+ * unread. Issues not out yet don't count.
+ */
+export function blockCount(lib: Library, entries: Entry[]): { read: number; total: number } {
+  const isRead = (e: Entry) => lib.issues.get(e.child_issue_id!)?.status === 'read';
+  const out = entries.filter((e) => {
+    const issue = lib.issues.get(e.child_issue_id ?? '');
+    return issue && !notOutYet(issue);
+  });
+  const optional = out.filter((e) => e.optional);
+  const all = optional.length === out.length || (optional.length > out.length / 2 && optional.some(isRead));
+  const counted = all ? out : out.filter((e) => !e.optional || isRead(e));
+  return { read: counted.filter(isRead).length, total: counted.length };
+}
+
+/**
  * The line ids in order after moving `ids` (kept in their order) so they sit just before line `beforeId`
  * (null = at the end). `beforeId` must not be one of the moved lines.
  */

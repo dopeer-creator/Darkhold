@@ -5,7 +5,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { creditsSummary, splitNames } from '@/domain/credits';
-import { chapterSpots, collectionStatus, coverFor, headingSections, issueTitle, lastRead, moveLines, nextUp, notOutYet, type Piece, progress, READING_KINDS, rereadNumber, rereadSince, sectionLines, shownProgress, stepTargets, timesRead, type Library, walk } from '@/domain/library';
+import { blockCount, chapterSpots, collectionStatus, coverFor, headingSections, issueTitle, lastRead, moveLines, nextUp, notOutYet, type Piece, progress, READING_KINDS, rereadNumber, rereadSince, sectionLines, shownProgress, stepTargets, timesRead, type Library, walk } from '@/domain/library';
 import type { Collection, Entry, Review } from '@/domain/types';
 import { deleteCollection, removeEntries, reorderEntries, restoreEntries, setOptional, startReading, startReread, stopReading, stopReread, toggleRereadInList, updateCollection } from '@/store/repo';
 import { useStore } from '@/store/store';
@@ -122,7 +122,8 @@ export default function CollectionScreen() {
     run(async (db, l) => {
       const entries = l.children.get(c.id) ?? [];
       const prev = entries.map((e) => e.id);
-      const next = moveLines(prev, ids.filter((id) => prev.includes(id)), beforeId != null && prev.includes(beforeId) ? beforeId : null);
+      if (beforeId != null && !prev.includes(beforeId)) return;
+      const next = moveLines(prev, ids.filter((id) => prev.includes(id)), beforeId);
       if (next.join() === prev.join()) return;
       remember(label, (d, l2) => reorderEntries(d, l2, c.id, prev));
       // A card moved into a closed chapter opens it, so you see where it went.
@@ -563,7 +564,13 @@ function spanTitle(lib: Library, issueIds: string[]) {
   const first = lib.issues.get(issueIds[0]);
   const last = lib.issues.get(issueIds[issueIds.length - 1]);
   if (!first || !last || issueIds.length === 1) return issueTitle(lib, issueIds[0]);
-  if (first.series_id === last.series_id) return `${issueTitle(lib, first.id)}–${last.number ?? ''}`;
+  if (first.series_id === last.series_id) {
+    // Moved around inside, it still reads lowest to highest ("#1–3", not "#3–2").
+    const same = issueIds.map((i) => lib.issues.get(i)!).filter((i) => i && i.series_id === first.series_id && !Number.isNaN(parseFloat(i.number ?? '')));
+    const sorted = [...same].sort((a, b) => parseFloat(a.number!) - parseFloat(b.number!));
+    if (sorted.length > 1) return `${issueTitle(lib, sorted[0].id)}–${sorted[sorted.length - 1].number}`;
+    return `${issueTitle(lib, first.id)}–${last.number ?? ''}`;
+  }
   return `${issueTitle(lib, first.id)} … ${issueTitle(lib, last.id)}`;
 }
 
@@ -798,32 +805,52 @@ function EntryList(props: ListProps) {
 
   // ── Dragging ──
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
-  const live = useRef({ k: -1, dy: 0, scrolled: 0, pageY: 0, frame: 0, before: undefined as string | null | undefined });
-  const [drag, setDrag] = useState<{ key: string; lineY: number | null } | null>(null);
+  // Inside open cards: where each card's issue list starts within its row, and each issue within that list.
+  const boxes = useRef<Record<string, number>>({});
+  const inner = useRef<Record<string, { y: number; h: number }>>({});
+  /** What's being dragged: card `k`, or issue `j` inside it. */
+  const live = useRef({ k: -1, j: null as number | null, dy: 0, scrolled: 0, pageY: 0, frame: 0, before: undefined as string | null | undefined });
+  const [drag, setDrag] = useState<{ key: string; entryId: string | null; lineY: number | null } | null>(null);
   const [lift] = useState(() => new Animated.Value(0));
+  /** A card's own place in the list, or an issue's inside its open card. */
+  const placeOf = (k: number, j: number | null) => {
+    const card = layouts.current[rowKey(rows[k])];
+    if (!card || j == null) return card;
+    const r = rows[k] as Extract<Row, { kind: 'slice' }>;
+    const box = boxes.current[r.key];
+    const at = inner.current[r.entries[j].id];
+    return at && box != null ? { y: card.y + box + at.y, h: at.h } : undefined;
+  };
   const follow = () => {
     const d = live.current;
-    const L = layouts.current;
     const me = rows[d.k];
-    const own = me ? L[rowKey(me)] : undefined;
+    const own = me ? placeOf(d.k, d.j) : undefined;
     if (!own) return;
     lift.setValue(d.dy + d.scrolled);
     const mid = own.y + own.h / 2 + d.dy + d.scrolled;
-    // A chapter only lands between chapters.
-    const cands = visibleIdx.filter((i) => i !== d.k && (me.kind !== 'heading' || rows[i].kind === 'heading'));
+    // A chapter only lands between chapters. An issue lands among its card's issues, or between other cards.
+    const spots: { k: number; j: number | null }[] = [];
+    for (const i of visibleIdx) {
+      const r = rows[i];
+      if (d.j != null && i === d.k && r.kind === 'slice') r.entries.forEach((_e, j) => j !== d.j && spots.push({ k: i, j }));
+      else if (i !== d.k && (me.kind !== 'heading' || r.kind === 'heading')) spots.push({ k: i, j: null });
+    }
     let t = 0;
-    for (const i of cands) {
-      const l = L[rowKey(rows[i])];
+    for (const sp of spots) {
+      const l = placeOf(sp.k, sp.j);
       if (l && l.y + l.h / 2 < mid) t++;
     }
-    const beforeRow = cands[t];
-    const before = beforeRow != null ? pieces[beforeRow].ids[0] : null;
-    const same = moveLines(order, pieceIds(d.k), before).join() === order.join();
-    const lb = beforeRow != null ? L[rowKey(rows[beforeRow])] : null;
-    const lastL = cands.length ? L[rowKey(rows[cands[cands.length - 1]])] : null;
-    const lineY = same ? null : lb ? lb.y - 5 : lastL ? lastL.y + lastL.h + 2 : null;
+    const next = spots[t];
+    const firstId = (sp: { k: number; j: number | null }) => pieces[sp.k].ids[sp.j ?? 0];
+    const before = next ? firstId(next) : null;
+    const ids = d.j == null ? pieceIds(d.k) : [pieces[d.k].ids[d.j]];
+    const same = moveLines(order, ids, before).join() === order.join();
+    const prev = spots[t - 1];
+    const above = prev ? placeOf(prev.k, prev.j) : undefined;
+    const below = next ? placeOf(next.k, next.j) : undefined;
+    const lineY = same ? null : below && next.j == null ? below.y - 5 : above ? above.y + above.h : below ? below.y : null;
     d.before = same ? undefined : before;
-    setDrag((p) => (p && p.key === rowKey(me) && p.lineY === lineY ? p : { key: rowKey(me), lineY }));
+    setDrag((x) => (x && x.lineY === lineY ? x : { key: rowKey(me), entryId: d.j == null ? null : ids[0], lineY }));
   };
   const tick = () => {
     const d = live.current;
@@ -836,10 +863,10 @@ function EntryList(props: ListProps) {
     }
     d.frame = requestAnimationFrame(tick);
   };
-  const dragStart = (k: number, pageY: number) => {
-    live.current = { k, dy: 0, scrolled: 0, pageY, frame: 0, before: undefined };
+  const dragStart = (k: number, j: number | null, pageY: number) => {
+    live.current = { k, j, dy: 0, scrolled: 0, pageY, frame: 0, before: undefined };
     lift.setValue(0);
-    setDrag({ key: rowKey(rows[k]), lineY: null });
+    setDrag({ key: rowKey(rows[k]), entryId: j == null ? null : pieces[k].ids[j], lineY: null });
     edit?.scroller.setEnabled(false);
     live.current.frame = requestAnimationFrame(tick);
   };
@@ -849,19 +876,20 @@ function EntryList(props: ListProps) {
     follow();
   };
   const dragEnd = () => {
-    const d = live.current;
-    cancelAnimationFrame(d.frame);
+    const { k, j, before, frame } = live.current;
+    cancelAnimationFrame(frame);
     edit?.scroller.setEnabled(true);
-    const { k, before } = d;
-    live.current = { ...d, k: -1 };
+    live.current.k = -1;
     lift.setValue(0);
     setDrag(null);
-    if (k >= 0 && before !== undefined) edit?.moveTo(pieceIds(k), before, `move ${nameOf(rows[k])}`);
+    if (k < 0 || before === undefined) return;
+    if (j == null) edit?.moveTo(pieceIds(k), before, `move ${nameOf(rows[k])}`);
+    else {
+      const e = (rows[k] as Extract<Row, { kind: 'slice' }>).entries[j];
+      edit?.moveTo([e.id], before, `move ${issueTitle(lib, e.child_issue_id!)}`);
+    }
   };
-  useEffect(() => {
-    const d = live.current;
-    return () => cancelAnimationFrame(d.frame);
-  }, []);
+  useEffect(() => () => cancelAnimationFrame(live.current.frame), []);
 
   /** ↑ ↓ (and the drag grip) at the end of a card while editing. */
   const controls = (k: number, canDrag: boolean) => {
@@ -878,7 +906,7 @@ function EntryList(props: ListProps) {
             <ChevronDown size={20} color={t.down === undefined ? C.faint : C.text} />
           </Pressable>
         </View>
-        {canDrag && !selecting ? <DragHandle label={`Drag ${name}`} onStart={(y) => dragStart(k, y)} onMove={dragMove} onEnd={dragEnd} /> : null}
+        {canDrag && !selecting ? <DragHandle label={`Drag ${name}`} onStart={(y) => dragStart(k, null, y)} onMove={dragMove} onEnd={dragEnd} /> : null}
       </View>
     );
   };
@@ -893,6 +921,7 @@ function EntryList(props: ListProps) {
         <Pressable accessibilityRole="button" accessibilityLabel={`Move ${name} down`} disabled={!down} onPress={down ?? undefined} style={s.innerStep}>
           <ChevronDown size={18} color={down ? C.text : C.faint} />
         </Pressable>
+        {selecting ? null : <DragHandle label={`Drag ${name}`} onStart={(y) => dragStart(indexOf.get(r)!, j, y)} onMove={dragMove} onEnd={dragEnd} />}
       </View>
     );
   };
@@ -947,10 +976,13 @@ function EntryList(props: ListProps) {
     );
     if (!editHere) return row;
     return (
-      <View key={entry.id} style={[s.issueRow, { gap: 4 }, lit ? { backgroundColor: '#16223A' } : null]}>
+      <Animated.View
+        key={entry.id}
+        onLayout={(e) => (inner.current[entry.id] = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height })}
+        style={[s.issueRow, { gap: 4 }, lit ? { backgroundColor: '#16223A' } : null, drag?.entryId === entry.id ? [s.lifted, s.liftedIssue, { transform: [{ translateY: lift }] }] : null]}>
         {row}
         {'k' in at! ? controls(at.k, true) : innerControls(at!.block, at!.j)}
-      </View>
+      </Animated.View>
     );
   };
 
@@ -1047,23 +1079,21 @@ function EntryList(props: ListProps) {
     if (r.kind === 'slice') {
       const via = r.via ? lib.collections.get(r.via)! : null;
       const ids = r.entries.map((e) => e.child_issue_id!);
-      // Optional lines count in the block once read (a block that's all optional counts all of them).
-      const counted = (r.entries.every((e) => e.optional) ? ids : r.entries.filter((e) => !e.optional || lib.issues.get(e.child_issue_id!)?.status === 'read').map((e) => e.child_issue_id!)).filter((id) => !notOutYet(lib.issues.get(id)!));
-      const read = counted.filter((id) => lib.issues.get(id)?.status === 'read').length;
+      const { read, total } = blockCount(lib, r.entries);
       const hasNext = !!nextIssueId && ids.includes(nextIssueId);
       const isOpen = open[r.key] ?? hasNext;
       const kind = via?.kind ?? 'issue';
       const optional = r.entries.every((e) => e.optional);
       const bt = blockTitle(r);
       return (
-        <View style={[s.card, lit ? s.lit : null]}>
+        <View style={[s.card, lit ? s.lit : null, drag?.entryId && drag.key === r.key ? { overflow: 'visible' } : null]}>
           {header({
-            label: `${via ? kindLabel(via) : 'ISSUES'}${optional ? ' · OPTIONAL' : ''}${read === counted.length ? ' · DONE' : hasNext ? ' · UP NEXT' : ''}`,
+            label: `${via ? kindLabel(via) : 'ISSUES'}${optional ? ' · OPTIONAL' : ''}${total > 0 && read === total ? ' · DONE' : hasNext ? ' · UP NEXT' : ''}`,
             color: KIND_COLOR[kind],
             title: bt.title,
             sub: bt.sub,
             read,
-            total: counted.length,
+            total,
             isOpen,
             bar: KIND_COLOR[kind],
             onPress: tapPick ?? (() => setOpen((o) => ({ ...o, [r.key]: !isOpen }))),
@@ -1071,7 +1101,7 @@ function EntryList(props: ListProps) {
             right: editing ? controls(k, true) : undefined,
           })}
           {isOpen ? (
-            <View style={{ borderTopWidth: 1, borderTopColor: C.border, paddingLeft: 14 }}>
+            <View onLayout={(e) => (boxes.current[r.key] = e.nativeEvent.layout.y)} style={{ borderTopWidth: 1, borderTopColor: C.border, paddingLeft: 14 }}>
               {r.entries.map((e, j) => renderIssue(e, edit ? { block: r, j } : undefined))}
               {editing ? null : (
                 <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 24 }}>
@@ -1147,7 +1177,7 @@ function EntryList(props: ListProps) {
             }}
             collapsable={false}
             onLayout={(e) => (layouts.current[key] = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height })}
-            style={[{ gap: 10 }, dragged ? s.lifted : null, dragged ? { transform: [{ translateY: lift }] } : null]}>
+            style={[{ gap: 10 }, dragged ? s.lifted : null, dragged && !drag?.entryId ? { transform: [{ translateY: lift }] } : null]}>
             {placeSpot(r, visible[v - 1] ?? null)}
             {renderRow(r)}
           </Animated.View>
@@ -1227,6 +1257,7 @@ const s = StyleSheet.create({
   pickBtn: { flexGrow: 1, flexBasis: '30%', height: 40, borderRadius: 10, borderWidth: 1, borderColor: C.dc, backgroundColor: '#16223A', alignItems: 'center', justifyContent: 'center' },
   grip: { width: 34, height: 52, alignItems: 'center', justifyContent: 'center' },
   dropLine: { position: 'absolute', left: 0, right: 0, height: 4, borderRadius: 2, backgroundColor: C.dc, zIndex: 20, elevation: 20 },
+  liftedIssue: { backgroundColor: C.surface2, borderRadius: 10 },
   lifted: { zIndex: 10, elevation: 12, shadowColor: '#000', shadowOpacity: 0.6, shadowRadius: 14, shadowOffset: { width: 0, height: 8 } },
   showAll: { minHeight: 48, alignItems: 'center', justifyContent: 'center' },
   placeHere: { height: 40, borderRadius: 10, borderWidth: 1.5, borderStyle: 'dashed', borderColor: C.dc, alignItems: 'center', justifyContent: 'center' },

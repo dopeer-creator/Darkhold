@@ -95,7 +95,17 @@ export function planImport(lib: Library, file: ExportFile, newId: () => string):
   }
 
   const linked = new Set<string>();
-  for (const list of lib.children.values()) for (const e of list) linked.add(`${e.parent_id}>${e.child_issue_id ?? e.child_collection_id}`);
+  // Chapter headings match on their title; a title used twice in a list is told apart by which one it is.
+  const headingKey = (seen: Map<string, number>, parent: string, title: string) => {
+    const k = `${parent}>heading:${title}`;
+    const n = (seen.get(k) ?? 0) + 1;
+    seen.set(k, n);
+    return `${k}#${n}`;
+  };
+  const seenHere = new Map<string, number>();
+  const seenInFile = new Map<string, number>();
+  for (const list of lib.children.values())
+    for (const e of list) linked.add(e.heading ? headingKey(seenHere, e.parent_id, e.heading) : `${e.parent_id}>${e.child_issue_id ?? e.child_collection_id}`);
   const lastPos = new Map<string, number>();
   for (const [parent, list] of lib.children) lastPos.set(parent, list.length ? list[list.length - 1].position : 0);
   for (const e of [...file.entries].sort((a, b) => a.position - b.position)) {
@@ -104,7 +114,7 @@ export function planImport(lib: Library, file: ExportFile, newId: () => string):
     const child_collection_id = e.child_collection_id ? collMap.get(e.child_collection_id) : null;
     const heading = e.heading ?? null;
     if (!parent_id || (!child_issue_id && !child_collection_id && !heading)) continue;
-    const key = heading ? `${parent_id}>heading:${heading}` : `${parent_id}>${child_issue_id ?? child_collection_id}`;
+    const key = heading ? headingKey(seenInFile, parent_id, heading) : `${parent_id}>${child_issue_id ?? child_collection_id}`;
     if (linked.has(key)) continue;
     linked.add(key);
     const position = (lastPos.get(parent_id) ?? 0) + 1024;
