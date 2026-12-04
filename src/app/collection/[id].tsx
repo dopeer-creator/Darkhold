@@ -739,6 +739,15 @@ function EntryList(props: ListProps) {
     if (t.down !== undefined) items.push({ label: r.kind === 'heading' ? 'Move chapter down' : 'Move down', go: () => edit!.moveTo(ids, t.down ?? null, `move ${name} down`) });
     if (r.kind === 'heading') {
       items.push({ label: isFolded(r.entry.id) ? 'Open chapter' : 'Close chapter', go: () => setFolded((f) => ({ ...f, [r.entry.id]: !isFolded(r.entry.id) })) });
+      const inside = entries.filter((e) => ids.includes(e.id) && !e.heading);
+      if (inside.length) {
+        const allOptional = inside.every((e) => e.optional);
+        items.push({
+          label: allOptional ? 'Count the whole chapter again' : 'Make the whole chapter optional',
+          hint: allOptional ? undefined : 'Everything under this heading. Hold a card after to count it again.',
+          go: () => edit!.optional(inside.map((e) => e.id), !allOptional, allOptional ? `count ${name}` : `make ${name} optional`),
+        });
+      }
       items.push({ label: 'Rename chapter', go: () => edit!.rename(r.entry.id) });
       items.push({ label: 'Remove heading', hint: 'Only the heading. What’s under it joins the chapter above.', danger: true, go: () => edit!.remove([r.entry.id], `the heading ${name}`) });
     } else {
