@@ -1,5 +1,5 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState, type ComponentRef, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from 'react';
+import { useEffect, useRef, useState, type ComponentRef, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from 'react';
 import { Alert, Animated, Dimensions, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -62,16 +62,16 @@ export default function CollectionScreen() {
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   // Just back from Add issues: offer to take the whole add back.
   const [justAdded, setJustAdded] = useState<{ label: string; added: Added } | null>(null);
-  const cid = c?.id;
-  useFocusEffect(
-    useCallback(() => {
-      const a = cid ? takeLastAdd(cid) : null;
-      if (!a) return;
-      setJustAdded(a);
-      const t = setTimeout(() => setJustAdded((j) => (j === a ? null : j)), 20000);
-      return () => clearTimeout(t);
-    }, [cid]),
-  );
+  // (The React Compiler keeps this callback stable, as useFocusEffect needs.)
+  useFocusEffect(() => {
+    const a = takeLastAdd(id);
+    if (a) setJustAdded(a);
+  });
+  useEffect(() => {
+    if (!justAdded) return;
+    const t = setTimeout(() => setJustAdded(null), 20000);
+    return () => clearTimeout(t);
+  }, [justAdded]);
   const actionSheet = useActionSheet();
   const insets = useSafeAreaInsets();
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
