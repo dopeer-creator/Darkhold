@@ -1,5 +1,5 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState, type ComponentRef, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from 'react';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from 'react';
 import { Alert, Animated, Dimensions, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -8,7 +8,8 @@ import { creditsSummary, splitNames } from '@/domain/credits';
 import { blockCount, chapterSpots, collectionStatus, coverFor, headingSections, issueTitle, lastRead, moveLines, nextUp, notOutYet, type Piece, progress, READING_KINDS, rereadNumber, rereadSince, sectionLines, shownProgress, stepTargets, timesRead, type Library, walk } from '@/domain/library';
 import type { Collection, Entry, Review } from '@/domain/types';
 import { SavedNotShown, type Preview } from '@/store/live';
-import { deleteCollection, previewOptional, previewReorder, removeEntries, reorderEntries, restoreEntries, setOptional, startReading, startReread, stopReading, stopReread, toggleRereadInList, updateCollection } from '@/store/repo';
+import { takeLastAdd } from '@/store/last-add';
+import { deleteCollection, previewOptional, undoAdd, type Added, previewReorder, removeEntries, reorderEntries, restoreEntries, setOptional, startReading, startReread, stopReading, stopReread, toggleRereadInList, updateCollection } from '@/store/repo';
 import { useStore } from '@/store/store';
 import { BackIcon, ChevronDown, ChevronRight, ChevronUp, GripIcon, MoreIcon, PlusIcon } from '@/ui/icons';
 import { type SheetContent, type SheetItem, useActionSheet } from '@/ui/action-sheet';
@@ -59,6 +60,18 @@ export default function CollectionScreen() {
   const [history, setHistory] = useState<{ label: string; undo: Job; preview?: Preview }[]>([]);
   const [flash, setFlash] = useState<string | null>(null);
   const [folded, setFolded] = useState<Record<string, boolean>>({});
+  // Just back from Add issues: offer to take the whole add back.
+  const [justAdded, setJustAdded] = useState<{ label: string; added: Added } | null>(null);
+  const cid = c?.id;
+  useFocusEffect(
+    useCallback(() => {
+      const a = cid ? takeLastAdd(cid) : null;
+      if (!a) return;
+      setJustAdded(a);
+      const t = setTimeout(() => setJustAdded((j) => (j === a ? null : j)), 20000);
+      return () => clearTimeout(t);
+    }, [cid]),
+  );
   const actionSheet = useActionSheet();
   const insets = useSafeAreaInsets();
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -520,6 +533,17 @@ export default function CollectionScreen() {
               <Text style={[T.small, { color: C.onLight, fontFamily: F.semibold }]}>Done</Text>
             </Pressable>
           </View>
+        </View>
+      ) : null}
+      {justAdded && !editing ? (
+        <View style={[s.addedBar, { bottom: insets.bottom + 12 }]}>
+          <Text style={[T.small, { color: C.text, flex: 1 }]} numberOfLines={1}>{justAdded.label[0].toUpperCase() + justAdded.label.slice(1)}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Undo: ${justAdded.label}`} hitSlop={8} onPress={() => { const a = justAdded; setJustAdded(null); act((db) => undoAdd(db, a.added)).catch(() => setJustAdded(a)); }}>
+            <Text style={[T.small, { color: C.text, fontFamily: F.semibold }]}>Undo</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" hitSlop={8} onPress={() => setJustAdded(null)}>
+            <Text style={[T.small, { color: C.dim }]}>✕</Text>
+          </Pressable>
         </View>
       ) : null}
       {readTick.sheet}
@@ -1262,6 +1286,7 @@ function DragHandle({ label, onStart, onMove, onEnd }: { label: string; onStart:
 }
 
 const s = StyleSheet.create({
+  addedBar: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 14, backgroundColor: '#2C2C31', borderWidth: 1, borderColor: '#3A3A40' },
   ownedRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 12, minHeight: 44 },
   reviewStrip: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, backgroundColor: C.surface, borderWidth: 1, borderColor: C.borderStrong },
   viewBtn: { minHeight: 36, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, borderColor: C.borderStrong, justifyContent: 'center' },

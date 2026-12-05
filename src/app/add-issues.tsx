@@ -5,7 +5,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { chapterSpots, issueTitle, type Library } from '@/domain/library';
 import { parseStructuredList, resolveAgainstLibrary, type BlockKind, type ResolvedLine } from '@/domain/parser';
-import { addIssueBlocks, linkIssues } from '@/store/repo';
+import { setLastAdd } from '@/store/last-add';
+import { addIssueBlocks, linkIssues, recordAdd, type Added } from '@/store/repo';
 import { useStore } from '@/store/store';
 import { ChevronDown, CloseIcon } from '@/ui/icons';
 import { Checkbox, Chip, Cover, PrimaryButton, T } from '@/ui/parts';
@@ -33,6 +34,8 @@ export default function AddIssues() {
   // Optional, per line typed (by line number) or per issue picked.
   const [optLines, setOptLines] = useState<Record<number, boolean>>({});
   const [optIds, setOptIds] = useState<string[]>([]);
+  // Everything added as optional: follows the card or chapter it joins unless changed here.
+  const [allOpt, setAllOpt] = useState<boolean | null>(null);
   const parent = parentId ? lib.collections.get(parentId) : undefined;
   const chapters = useMemo(() => (parentId ? chapterSpots(lib, parentId) : []), [lib, parentId]);
 
@@ -53,7 +56,19 @@ export default function AddIssues() {
   const pickChapter = (ch: (typeof chapters)[number] | null) => {
     setAfter(ch ? ch.afterEntryId : null);
     setPartOf(ch?.partOf.length === 1 ? ch.partOf[0] : null);
+    setAllOpt(null);
   };
+  const choosePartOf = (id: string | null) => {
+    setPartOf(id);
+    setAllOpt(null);
+  };
+  // Match what they join: an optional card (the run or event picked) or an all-optional chapter.
+  const list = lib.children.get(parent.id) ?? [];
+  const cardLines = partOf ? list.filter((e) => e.child_issue_id && (e.part_of ?? e.via_collection_id) === partOf) : [];
+  const chapterLines = chapter ? list.slice(list.findIndex((e) => e.id === chapter.headingId) + 1, list.findIndex((e) => e.id === chapter.afterEntryId) + 1).filter((e) => e.child_issue_id) : [];
+  const matchSource = cardLines.length ? cardLines : chapterLines;
+  const matchesOptional = matchSource.length > 0 && matchSource.every((e) => e.optional);
+  const asOptional = allOpt ?? matchesOptional;
   // Runs and events worth offering: the chapter's own first, then the others this list already uses.
   const listVias = [...new Set((lib.children.get(parent.id) ?? []).map((e) => (e.child_issue_id ? (e.part_of ?? e.via_collection_id) : null)).filter((v): v is string => !!v && lib.collections.has(v)))];
   const suggestions = [...new Set([...(partOf ? [partOf] : []), ...(chapter?.partOf ?? []).slice().reverse(), ...listVias.reverse()])].slice(0, 6);
@@ -61,9 +76,12 @@ export default function AddIssues() {
   const count = mode === 'library' ? picked.length : total;
 
   const add = async () => {
-    const opts = { afterEntryId: after, partOf: canFile ? partOf : null, markRead, optionalIds: optIds.filter((id) => picked.includes(id)) };
-    if (mode === 'library') await act((db, l) => linkIssues(db, l, parent.id, picked, opts));
-    else await act((db, l) => addIssueBlocks(db, l, parent.id, blocks.map((b) => ({ kind: b.kind, title: b.title, lines: b.lines.map((l, i) => ({ ...l, optional: !!optLines[b.start + i] })) })), parent.publisher, opts));
+    const opts = { afterEntryId: after, partOf: canFile ? partOf : null, markRead, optionalIds: optIds.filter((id) => picked.includes(id)), allOptional: asOptional };
+    let added: Added | null = null;
+    if (mode === 'library') await act(async (db, l) => { added = await recordAdd(() => linkIssues(db, l, parent.id, picked, opts)); });
+    else await act(async (db, l) => { added = await recordAdd(() => addIssueBlocks(db, l, parent.id, blocks.map((b) => ({ kind: b.kind, title: b.title, lines: b.lines.map((l, i) => ({ ...l, optional: !!optLines[b.start + i] })) })), parent.publisher, opts)); });
+    const done = added as Added | null;
+    if (done && done.entries.length) setLastAdd({ parentId: parent.id, label: `added ${count} issue${count === 1 ? '' : 's'}`, added: done });
     router.back();
   };
 
@@ -96,17 +114,21 @@ export default function AddIssues() {
             <View style={{ gap: 6 }}>
               <Text style={T.label}>PART OF</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                <Chip label="Nothing" active={!partOf} onPress={() => setPartOf(null)} />
+                <Chip label="Nothing" active={!partOf} onPress={() => choosePartOf(null)} />
                 {suggestions.map((id) => (
-                  <Chip key={id} label={lib.collections.get(id)!.title} active={partOf === id} onPress={() => setPartOf(id)} />
+                  <Chip key={id} label={lib.collections.get(id)!.title} active={partOf === id} onPress={() => choosePartOf(id)} />
                 ))}
               </View>
-              <PartOfSearch lib={lib} exclude={parent.id} onPick={setPartOf} />
+              <PartOfSearch lib={lib} exclude={parent.id} onPick={choosePartOf} />
               {partOf ? <Text style={T.tiny}>They’re added to {lib.collections.get(partOf)?.title} too, in number order.</Text> : null}
             </View>
           ) : null}
 
           <Toggle label="I’ve read these" on={markRead} onPress={() => setMarkRead((m) => !m)} />
+          <View style={{ gap: 4 }}>
+            <Toggle label="Add them as optional" on={asOptional} onPress={() => setAllOpt(!asOptional)} />
+            {matchesOptional ? <Text style={T.tiny}>{asOptional ? 'Like the rest of' : 'The rest of'} {cardLines.length ? lib.collections.get(partOf!)?.title : chapter?.title}{asOptional ? ', which is optional here.' : ' is optional here; these will count.'}</Text> : null}
+          </View>
 
           <View style={s.segment} accessibilityRole="tablist">
             {(['type', 'library'] as Mode[]).map((m) => (

@@ -35,6 +35,47 @@ async function softDelete(db: SQLiteDatabase, table: Table, id: string) {
   touch(table, id);
 }
 
+/** What one "Add issues" made or changed, so Undo can take it all back. */
+export interface Added {
+  entries: string[];
+  issues: string[];
+  series: string[];
+  collections: string[];
+  /** Issues marked read by the add, as they were before. */
+  before: Issue[];
+}
+let rec: Added | null = null;
+const noted = (k: Exclude<keyof Added, 'before'>, id: string) => rec?.[k].push(id);
+
+/** Runs an add and returns everything it made or changed. */
+export async function recordAdd(fn: () => Promise<unknown>): Promise<Added> {
+  const r: Added = { entries: [], issues: [], series: [], collections: [], before: [] };
+  rec = r;
+  try {
+    await fn();
+  } finally {
+    rec = null;
+  }
+  return r;
+}
+
+/** Undo for an add: removes what it made and puts read marks back as they were. */
+export async function undoAdd(db: SQLiteDatabase, a: Added) {
+  await db.withTransactionAsync(async () => {
+    for (const id of a.entries) await softDelete(db, 'entries', id);
+    for (const id of a.issues) await softDelete(db, 'issues', id);
+    for (const id of a.series) await softDelete(db, 'series', id);
+    for (const id of a.collections) await softDelete(db, 'collections', id);
+    for (const i of a.before) await putRow(db, 'issues', { ...i, updated_at: new Date().toISOString() });
+  });
+}
+
+/** Marks an issue read for an add, remembering how it was. */
+async function markReadForAdd(db: SQLiteDatabase, issue: Issue) {
+  rec?.before.push(issue);
+  await putRow(db, 'issues', { ...issue, status: 'read', upcoming: false });
+}
+
 /**
  * When an issue was read: a day ("2026-11-02"), null for "read, date unknown", or undefined for today.
  * A dated read shows in History on that day; an undated one sits under "Date unknown".
@@ -204,6 +245,7 @@ export async function appendEntry(
     heading: child.heading ?? null, note: child.note ?? null, optional: !!child.optional,
   };
   await putRow(db, 'entries', entry);
+  noted('entries', entry.id);
   list.push(entry);
   list.sort((a, b) => a.position - b.position);
   lib.children.set(parentId, list);
@@ -271,6 +313,8 @@ export interface AddOptions {
   markRead?: boolean;
   /** Issues (picked from the library) to add as optional here: shown, not counted, skipped by Up next. */
   optionalIds?: string[];
+  /** Add every line as optional (e.g. to match an optional card it joins). */
+  allOptional?: boolean;
 }
 
 /** Links an existing run or event into a collection. Returns why not, if the layering rules forbid it. */
@@ -291,8 +335,8 @@ export async function linkIssues(db: SQLiteDatabase, lib: Library, parentId: str
       const issue = lib.issues.get(id);
       if (!issue) continue;
       if (via) await insertInOrder(db, lib, via, id, issue.series_id, issue.number);
-      if (opts.markRead && issue.status !== 'read') await putRow(db, 'issues', { ...issue, status: 'read', upcoming: false });
-      await appendEntry(db, lib, parentId, { child_issue_id: id, via_collection_id: via, optional: !!opts.optionalIds?.includes(id) }, next(issue.series_id, issue.number));
+      if (opts.markRead && issue.status !== 'read') await markReadForAdd(db, issue);
+      await appendEntry(db, lib, parentId, { child_issue_id: id, via_collection_id: via, optional: !!opts.allOptional || !!opts.optionalIds?.includes(id) }, next(issue.series_id, issue.number));
     }
   });
 }
@@ -331,6 +375,7 @@ export async function addIssueBlocks(db: SQLiteDatabase, lib: Library, parentId:
         if (!via) {
           const c = collectionRow({ kind: block.kind, title: block.title, publisher: publisher ?? parent?.publisher ?? null });
           await putRow(db, 'collections', c);
+          noted('collections', c.id);
           lib.collections.set(c.id, c);
           via = c.id;
         }
@@ -343,6 +388,7 @@ export async function addIssueBlocks(db: SQLiteDatabase, lib: Library, parentId:
         if (!seriesId) {
           seriesId = newId();
           await putRow(db, 'series', { id: seriesId, title: line.seriesTitle, volume_year: line.volumeYear, publisher: publisher ?? parent?.publisher ?? null, format: parent?.format ?? currentFormat });
+          noted('series', seriesId);
           madeSeries.set(seriesKey, seriesId);
         }
         for (let k = 0; k < line.numbers.length; k++) {
@@ -358,9 +404,10 @@ export async function addIssueBlocks(db: SQLiteDatabase, lib: Library, parentId:
               characters: seriesTags(lib, seriesId) ?? lib.collections.get(via ?? parentId)?.characters ?? parent?.characters ?? null,
             });
             madeIssues.set(issueKey, issueId);
+            noted('issues', issueId);
           } else if (line.checked || opts.markRead) {
             const existing = lib.issues.get(issueId);
-            if (existing && existing.status !== 'read') await putRow(db, 'issues', { ...existing, status: 'read', upcoming: false });
+            if (existing && existing.status !== 'read') await markReadForAdd(db, existing);
           }
           if (via && !(lib.children.get(via) ?? []).some((e) => e.child_issue_id === issueId)) {
             await appendEntry(db, lib, via, { child_issue_id: issueId });
@@ -370,7 +417,7 @@ export async function addIssueBlocks(db: SQLiteDatabase, lib: Library, parentId:
           // Already in this list: leave that line where it is.
           if ((lib.children.get(parentId) ?? []).some((e) => e.child_issue_id === issueId)) continue;
           // "Ion #1–12 (optional)" in a pasted list: shown, but not counted.
-          await appendEntry(db, lib, parentId, { child_issue_id: issueId, via_collection_id: via ?? chosen, optional: !!line.optional || /^optional\b/i.test(line.note ?? '') }, next(seriesId, line.numbers[k]));
+          await appendEntry(db, lib, parentId, { child_issue_id: issueId, via_collection_id: via ?? chosen, optional: !!opts.allOptional || !!line.optional || /^optional\b/i.test(line.note ?? '') }, next(seriesId, line.numbers[k]));
         }
       }
     }
