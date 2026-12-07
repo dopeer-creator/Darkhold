@@ -54,6 +54,8 @@ export default function RootLayout() {
               <Stack.Screen name="person/[name]" />
               <Stack.Screen name="people" />
               <Stack.Screen name="radar" />
+              <Stack.Screen name="new-issues" />
+              <Stack.Screen name="library-check" />
               <Stack.Screen name="add-work" options={{ presentation: 'modal' }} />
               <Stack.Screen name="add-chapters" options={{ presentation: 'modal' }} />
               <Stack.Screen name="update-page" options={{ presentation: 'modal' }} />

@@ -180,6 +180,30 @@ export default function Settings() {
         {mode !== 'comic' ? <SourcesSection mode={mode} /> : null}
 
         {mode === 'comic' ? (
+          <View style={{ gap: 8 }}>
+            <SectionTitle>Library</SectionTitle>
+            <View style={s.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={T.body}>New issues</Text>
+                <Text style={T.tiny}>Runs marked Ongoing, checked once a week</Text>
+              </View>
+              <Pressable accessibilityRole="button" onPress={() => router.push('/new-issues')} style={s.smallBtn}>
+                <Text style={[T.small, { color: C.text }]}>Open</Text>
+              </Pressable>
+            </View>
+            <View style={s.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={T.body}>Library check</Text>
+                <Text style={T.tiny}>Doubles, missing years and covers, gaps in runs</Text>
+              </View>
+              <Pressable accessibilityRole="button" onPress={() => router.push('/library-check')} style={s.smallBtn}>
+                <Text style={[T.small, { color: C.text }]}>Open</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {mode === 'comic' ? (
         <View style={{ gap: 8 }}>
           <SectionTitle>Covers</SectionTitle>
           {savedKey ? (

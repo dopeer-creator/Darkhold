@@ -5,17 +5,21 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { chapterSpots, issueTitle, type Library } from '@/domain/library';
 import { parseStructuredList, resolveAgainstLibrary, type BlockKind, type ResolvedLine } from '@/domain/parser';
+import { pickDetails, picksToBlocks, type Pick } from '@/lib/catalog';
 import { setLastAdd } from '@/store/last-add';
 import { addIssueBlocks, linkIssues, recordAdd, type Added } from '@/store/repo';
 import { useStore } from '@/store/store';
+import { CatalogSearch, type PickLayout } from '@/ui/catalog-search';
 import { ChevronDown, CloseIcon } from '@/ui/icons';
 import { Checkbox, Chip, Cover, PrimaryButton, T } from '@/ui/parts';
 import { C, F, KIND_COLOR, KIND_LABEL, kindLabel } from '@/ui/theme';
 
-type Mode = 'type' | 'library';
+type Mode = 'type' | 'library' | 'search';
+const MODE_LABEL: Record<Mode, string> = { search: 'Search', type: 'Type or paste', library: 'Your library' };
 
 /**
- * Add issues to ?parent=<id>: type them ("Uncanny X-Men #139–140, 143") or pick ones you already have.
+ * Add issues to ?parent=<id>: search the wikis for a series, book or event, type them ("Uncanny X-Men #139–140, 143"),
+ * or pick ones you already have.
  * Where they go (?after=<entry>, or a chapter picked here), the run or event they're part of (?partOf=<id>),
  * and whether you've read them are all chosen on this one screen. ?issue=<id> starts with that issue picked.
  */
@@ -36,6 +40,10 @@ export default function AddIssues() {
   const [optIds, setOptIds] = useState<string[]>([]);
   // Everything added as optional: follows the card or chapter it joins unless changed here.
   const [allOpt, setAllOpt] = useState<boolean | null>(null);
+  // Search: issues picked from a wiki or Comic Vine page, and how a book or event is laid out.
+  const [found, setFound] = useState<Pick[]>([]);
+  const [layout, setLayout] = useState<PickLayout>({ heading: null, chapters: false });
+  const [adding, setAdding] = useState(false);
   const parent = parentId ? lib.collections.get(parentId) : undefined;
   const chapters = useMemo(() => (parentId ? chapterSpots(lib, parentId) : []), [lib, parentId]);
 
@@ -73,12 +81,18 @@ export default function AddIssues() {
   const listVias = [...new Set((lib.children.get(parent.id) ?? []).map((e) => (e.child_issue_id ? (e.part_of ?? e.via_collection_id) : null)).filter((v): v is string => !!v && lib.collections.has(v)))];
   const suggestions = [...new Set([...(partOf ? [partOf] : []), ...(chapter?.partOf ?? []).slice().reverse(), ...listVias.reverse()])].slice(0, 6);
   const canFile = parent.kind !== 'event';
-  const count = mode === 'library' ? picked.length : total;
+  const count = mode === 'library' ? picked.length : mode === 'search' ? found.length : total;
 
   const add = async () => {
     const opts = { afterEntryId: after, partOf: canFile ? partOf : null, markRead, optionalIds: optIds.filter((id) => picked.includes(id)), allOptional: asOptional };
     let added: Added | null = null;
-    if (mode === 'library') await act(async (db, l) => { added = await recordAdd(() => linkIssues(db, l, parent.id, picked, opts)); });
+    if (mode === 'search') {
+      setAdding(true);
+      // Covers, writers and dates come along, so the new issues aren't blank.
+      const details = await pickDetails(found).catch(() => new Map());
+      const picks = picksToBlocks(found, details, layout);
+      await act(async (db, l) => { added = await recordAdd(() => addIssueBlocks(db, l, parent.id, picks, parent.publisher, opts)); });
+    } else if (mode === 'library') await act(async (db, l) => { added = await recordAdd(() => linkIssues(db, l, parent.id, picked, opts)); });
     else await act(async (db, l) => { added = await recordAdd(() => addIssueBlocks(db, l, parent.id, blocks.map((b) => ({ kind: b.kind, title: b.title, lines: b.lines.map((l, i) => ({ ...l, optional: !!optLines[b.start + i] })) })), parent.publisher, opts)); });
     const done = added as Added | null;
     if (done && done.entries.length) setLastAdd({ parentId: parent.id, label: `added ${count} issue${count === 1 ? '' : 's'}`, added: done });
@@ -131,14 +145,16 @@ export default function AddIssues() {
           </View>
 
           <View style={s.segment} accessibilityRole="tablist">
-            {(['type', 'library'] as Mode[]).map((m) => (
+            {(['type', 'library', 'search'] as Mode[]).map((m) => (
               <Pressable key={m} accessibilityRole="tab" accessibilityState={{ selected: mode === m }} onPress={() => setMode(m)} style={[s.segItem, mode === m ? { backgroundColor: '#2C2C31' } : null]}>
-                <Text style={[T.small, mode === m ? { color: C.text, fontFamily: F.semibold } : null]}>{m === 'type' ? 'Type or paste' : 'From your library'}</Text>
+                <Text style={[T.small, mode === m ? { color: C.text, fontFamily: F.semibold } : null]}>{MODE_LABEL[m]}</Text>
               </Pressable>
             ))}
           </View>
 
-          {mode === 'library' ? (
+          {mode === 'search' ? (
+            <CatalogSearch lib={lib} parentId={parent.id} picked={found} setPicked={setFound} layout={layout} setLayout={setLayout} onTypeIt={(t) => { setMode('type'); if (t && !text) setText(t); }} />
+          ) : mode === 'library' ? (
             <LibraryPicker lib={lib} parentId={parent.id} q={q} setQ={setQ} picked={picked} setPicked={setPicked} optIds={optIds} setOptIds={setOptIds} />
           ) : (
             <View style={{ gap: 10 }}>
@@ -207,9 +223,9 @@ export default function AddIssues() {
 
         <View style={s.footer}>
           <PrimaryButton
-            label={count ? `Add ${count} issue${count === 1 ? '' : 's'}${chapter ? ` to ${chapter.title}` : ''}` : 'Add issues'}
+            label={adding ? 'Getting covers and dates…' : count ? `Add ${count} issue${count === 1 ? '' : 's'}${chapter ? ` to ${chapter.title}` : ''}` : 'Add issues'}
             onPress={add}
-            disabled={!count}
+            disabled={!count || adding}
           />
         </View>
       </KeyboardAvoidingView>

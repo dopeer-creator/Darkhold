@@ -9,6 +9,7 @@ import { daysAgo, saveReview, startReading } from '@/store/repo';
 import { useStore, useSync } from '@/store/store';
 import { FinishedCard } from '@/ui/finished-card';
 import { KeyboardScroll } from '@/ui/keyboard-scroll';
+import { NewIssuesCard } from '@/ui/new-issues-card';
 import { ReleaseRadar } from '@/ui/release-radar';
 import { Bar, Cover, GhostButton, PrimaryButton, SectionTitle, T } from '@/ui/parts';
 import { relativeDay } from '@/ui/format';
@@ -166,6 +167,7 @@ export default function Home() {
           </View>
         ) : null}
 
+        <NewIssuesCard />
         <ReleaseRadar />
 
         {onHold.length ? (

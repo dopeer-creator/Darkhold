@@ -81,3 +81,20 @@ volumeIssues(hit): Promise<IssueHit[]>                    // numbers + covers; d
 2. `ResolvedLine.details` and the fill-blanks rule in `repo.ts` + tests.
 3. Search tab UI.
 4. Offline-app test, lint, typecheck, push.
+
+## Built (December 2026)
+- **Search tab** (`ui/catalog-search.tsx`, `lib/catalog.ts`, `domain/wikitext.ts`): series, books and
+  events from both wikis, plus Comic Vine with a key. Tap to pick, hold to pick a range, Pick all.
+  Issues already in the list are greyed; ones you own say HAVE IT. Picks keep page order.
+- **Books:** "Put them under a chapter: <book>" adds one heading over the contents.
+- **Events:** "Keep the event's sections as chapters" (Core issues / Tie-ins / the page's own
+  headings). To import an event as its own list, make the event first, then fill it from Search.
+- **New issues** (`lib/new-issues.ts`, `app/new-issues.tsx`, `ui/new-issues-card.tsx`): Ongoing runs
+  (not on hold) follow their newest series with 3+ issues in the run, so a relaunch is followed and
+  a tie-in at the end isn't. Checked by Home once a week, or Check now (Profile → Library → New issues).
+  Add puts them at the end of the run with cover, writer and date; Skip hides one for good.
+- **Library check** (`domain/check.ts`, `app/library-check.tsx`, Profile → Library): series typed
+  twice, no start year, one cover on different issues, the same issue twice in a list, empty
+  chapters, small gaps in runs (1–3 missing), out issues with no cover. Each has its fix screen or
+  Leave it. All local, no network. It doesn't compare against the wikis yet.
+- Web preview only: Fandom refuses wiki images to pages on localhost (referrer); the phone sends none.

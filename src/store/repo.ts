@@ -3,7 +3,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { ExportFile } from '@/domain/importer';
 import { planImport } from '@/domain/importer';
-import { canSlice, cannotNest, planPositions, positionBetween, walk, type Library } from '@/domain/library';
+import { canSlice, cannotNest, planPositions, positionBetween, todayKey, walk, type Library } from '@/domain/library';
 import type { BlockKind, ResolvedLine } from '@/domain/parser';
 import type { Collection, Entry, Format, Issue, IssueStatus, Kind, Link, LinkKind, Review, Series, Verdict } from '@/domain/types';
 import { putRow, TABLES, touch, touchAll, type Table } from './db';
@@ -387,7 +387,7 @@ export async function addIssueBlocks(db: SQLiteDatabase, lib: Library, parentId:
         let seriesId = line.series?.id ?? madeSeries.get(seriesKey);
         if (!seriesId) {
           seriesId = newId();
-          await putRow(db, 'series', { id: seriesId, title: line.seriesTitle, volume_year: line.volumeYear, publisher: publisher ?? parent?.publisher ?? null, format: parent?.format ?? currentFormat });
+          await putRow(db, 'series', { id: seriesId, title: line.seriesTitle, volume_year: line.volumeYear, publisher: line.publisher ?? publisher ?? parent?.publisher ?? null, format: parent?.format ?? currentFormat, cv_volume_id: line.cvVolumeId ?? null });
           noted('series', seriesId);
           madeSeries.set(seriesKey, seriesId);
         }
@@ -397,17 +397,35 @@ export async function addIssueBlocks(db: SQLiteDatabase, lib: Library, parentId:
           if (!issueId) {
             issueId = newId();
             const release = releaseFromNote(line.note);
+            const d = line.details?.[k] ?? null;
+            const on = release?.on ?? d?.release ?? null;
+            const later = !!on && (on.length === 7 ? `${on}-01` : on) > todayKey();
             await putRow(db, 'issues', {
               id: issueId, series_id: seriesId, number: line.numbers[k], label: null, status: line.checked || opts.markRead ? 'read' : 'unread',
-              completed_at: null, date_precision: 'unknown', rating: null, notes: release ? null : line.note, cover_path: null, pub_year: null,
-              upcoming: !!release && !line.checked && !opts.markRead, release_on: release?.on ?? null,
+              completed_at: null, date_precision: 'unknown', rating: null, notes: release ? null : line.note, cover_path: d?.cover ?? null, pub_year: on ? Number(on.slice(0, 4)) : null,
+              writers: d?.writers ?? null, artists: d?.artists ?? null, story_title: d?.story ?? null, cv_issue_id: d?.cvIssueId ?? null,
+              upcoming: (!!release || later) && !line.checked && !opts.markRead, release_on: on,
               characters: seriesTags(lib, seriesId) ?? lib.collections.get(via ?? parentId)?.characters ?? parent?.characters ?? null,
             });
             madeIssues.set(issueKey, issueId);
             noted('issues', issueId);
-          } else if (line.checked || opts.markRead) {
+          } else {
+            // Already in the library: mark read if asked, and fill only what's blank (a chosen cover stays).
             const existing = lib.issues.get(issueId);
-            if (existing && existing.status !== 'read') await markReadForAdd(db, existing);
+            const d = line.details?.[k];
+            if (existing) {
+              const patch: Partial<Issue> = {};
+              if ((line.checked || opts.markRead) && existing.status !== 'read') Object.assign(patch, { status: 'read', upcoming: false });
+              if (d?.cover && !existing.cover_path) patch.cover_path = d.cover;
+              if (d?.writers && !existing.writers) patch.writers = d.writers;
+              if (d?.artists && !existing.artists) patch.artists = d.artists;
+              if (d?.story && !existing.story_title) patch.story_title = d.story;
+              if (d?.cvIssueId && !existing.cv_issue_id) patch.cv_issue_id = d.cvIssueId;
+              if (Object.keys(patch).length) {
+                rec?.before.push(existing);
+                await putRow(db, 'issues', { ...existing, ...patch });
+              }
+            }
           }
           if (via && !(lib.children.get(via) ?? []).some((e) => e.child_issue_id === issueId)) {
             await appendEntry(db, lib, via, { child_issue_id: issueId });

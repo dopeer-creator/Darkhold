@@ -188,6 +188,23 @@ export interface ResolvedLine extends ParsedLine {
   series: Series | null;
   /** Issue id already in the library for each number, or null when it is new. */
   existing: (string | null)[];
+  /** What a search found for each number (cover, credits, release): fills new issues and blanks only. */
+  details?: (IssueExtra | null)[];
+  /** Comic Vine volume the series is, when picked from a Comic Vine search. */
+  cvVolumeId?: number | null;
+  /** Publisher of a new series, when the search knows it. */
+  publisher?: string | null;
+}
+
+/** Details a search brings for one issue. */
+export interface IssueExtra {
+  cover?: string | null;
+  writers?: string | null;
+  artists?: string | null;
+  story?: string | null;
+  /** "2026-12-02" or "2026-12" */
+  release?: string | null;
+  cvIssueId?: number | null;
 }
 
 /** Matches parsed lines to the library so the preview can offer "Reuse" for issues you already have. */

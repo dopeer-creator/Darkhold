@@ -5,6 +5,8 @@
  * plus variants ("Daredevil Vol 8 1 Kuder Variant.jpg").
  */
 
+import { issueFacts, type IssueFacts } from '@/domain/wikitext';
+
 export type Wiki = 'marvel' | 'dc';
 export const WIKIS: Record<Wiki, { name: string; host: string }> = {
   marvel: { name: 'Marvel wiki', host: 'marvel.fandom.com' },
@@ -127,4 +129,119 @@ export async function issueCovers(wiki: Wiki, page: string): Promise<WikiCover[]
 export async function issuePage(wiki: Wiki, title: string, year: number | null, number: string, volume?: string | null): Promise<string | null> {
   const vol = volume ?? (await seriesVolumes(wiki, title, year))[0]?.volume;
   return vol ? `${vol} ${number}` : null;
+}
+
+// ── Reading pages (search and add, new issues, library check) ──
+
+async function raw(wiki: Wiki, params: Record<string, string>): Promise<any> {
+  const url = `https://${WIKIS[wiki].host}/api.php?format=json&origin=*&${new URLSearchParams(params).toString()}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${WIKIS[wiki].name} answered ${res.status}`);
+  return res.json();
+}
+
+/**
+ * The text of some pages, 50 per request, following redirects (DC's "Blackest Night #1" lands on
+ * "Blackest Night Vol 1 1"). Keyed by the name asked for; `title` is where it landed.
+ */
+export async function pageTexts(wiki: Wiki, titles: string[]): Promise<Map<string, { title: string; text: string }>> {
+  const out = new Map<string, { title: string; text: string }>();
+  const unique = [...new Set(titles)];
+  for (let i = 0; i < unique.length; i += 50) {
+    const part = unique.slice(i, i + 50);
+    const d = await raw(wiki, { action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main', redirects: '1', titles: part.join('|') });
+    const norm = new Map<string, string>((d.query?.normalized ?? []).map((n: { from: string; to: string }) => [n.to, n.from]));
+    const redir = new Map<string, string>((d.query?.redirects ?? []).map((r: { from: string; to: string }) => [r.to, r.from]));
+    for (const p of Object.values(d.query?.pages ?? {}) as { title: string; revisions?: { slots?: { main?: { '*'?: string } } }[] }[]) {
+      const text = p.revisions?.[0]?.slots?.main?.['*'];
+      if (!text) continue;
+      let asked = redir.get(p.title) ?? p.title;
+      asked = norm.get(asked) ?? asked;
+      out.set(asked, { title: p.title, text });
+      out.set(p.title, { title: p.title, text });
+    }
+  }
+  return out;
+}
+
+/** Writer, artist, story, release date and main cover for some issue pages. */
+export async function issueDetails(wiki: Wiki, pages: string[]): Promise<Map<string, IssueFacts & { page: string; cover: string | null }>> {
+  const texts = await pageTexts(wiki, pages);
+  const facts = new Map(pages.map((p) => [p, texts.get(p)] as const).filter((x): x is [string, { title: string; text: string }] => !!x[1]).map(([p, t]) => [p, { page: t.title, ...issueFacts(t.text, wiki) }]));
+  const files = [...facts.values()].flatMap((f) => [f.image ? `File:${f.image}` : null, fileFor(f.page)]).filter((x): x is string => !!x);
+  const urls = await fileUrls(wiki, files);
+  const out = new Map<string, IssueFacts & { page: string; cover: string | null }>();
+  for (const [p, f] of facts) out.set(p, { ...f, cover: (f.image ? urls.get(`File:${f.image.replace(/_/g, ' ')}`) : undefined) ?? urls.get(fileFor(f.page)) ?? null });
+  return out;
+}
+
+/** The issue numbers the wiki has for a volume ("Batman Vol 4" → 1, 2, … 19), solicited ones included. */
+export async function volumeNumbers(wiki: Wiki, volume: string): Promise<string[]> {
+  const out: string[] = [];
+  let cont: string | undefined;
+  do {
+    const d = await raw(wiki, { action: 'query', list: 'categorymembers', cmtitle: `Category:${volume}`, cmnamespace: '0', cmlimit: '500', ...(cont ? { cmcontinue: cont } : {}) });
+    for (const m of d.query?.categorymembers ?? []) {
+      const t: string = m.title;
+      if (t.startsWith(`${volume} `)) {
+        const n = t.slice(volume.length + 1);
+        if (/^[\w.]+$/.test(n)) out.push(n);
+      }
+    }
+    cont = d.continue?.cmcontinue;
+  } while (cont);
+  return [...new Set(out)].sort((a, b) => parseFloat(a) - parseFloat(b) || a.localeCompare(b));
+}
+
+/** Page titles a free-text search finds (issues, volumes, books, events). */
+export async function searchTitles(wiki: Wiki, query: string, limit = 30): Promise<string[]> {
+  const d = await raw(wiki, { action: 'query', list: 'search', srsearch: query, srnamespace: '0', srlimit: String(limit) });
+  return (d.query?.search ?? []).map((s: { title: string }) => s.title);
+}
+
+/** Covers for any pages (a book, an event), by their main image or "<page>.jpg". */
+export async function pageCovers(wiki: Wiki, pages: string[]): Promise<Map<string, string>> {
+  const d = pages.length ? await raw(wiki, { action: 'query', prop: 'pageimages', piprop: 'original', titles: pages.slice(0, 50).join('|') }) : null;
+  const out = new Map<string, string>();
+  for (const p of Object.values(d?.query?.pages ?? {}) as { title: string; original?: { source: string } }[]) if (p.original?.source) out.set(p.title, p.original.source);
+  return out;
+}
+
+/** The main cover of each issue page ("Batman Vol 4 16" → its .jpg). */
+export async function issueCoverUrls(wiki: Wiki, pages: string[]): Promise<Map<string, string>> {
+  const urls = await fileUrls(wiki, pages.map(fileFor));
+  const out = new Map<string, string>();
+  for (const p of pages) {
+    const u = urls.get(fileFor(p));
+    if (u) out.set(p, u);
+  }
+  return out;
+}
+
+/** Start year of each volume of some titles ("Green Lantern" → Vol 1 1960 … Vol 5 2011), from each #1's categories. */
+export async function volumeYears(wiki: Wiki, bases: string[]): Promise<Map<string, { volume: string; year: number }[]>> {
+  const titles = [...new Set(bases)].flatMap((b) => Array.from({ length: 12 }, (_, i) => `${b} Vol ${i + 1} 1`));
+  const out = new Map<string, { volume: string; year: number }[]>();
+  for (let i = 0; i < titles.length; i += 50) {
+    const d = await ask(wiki, { action: 'query', prop: 'categories', cllimit: 'max', titles: titles.slice(i, i + 50).join('|') });
+    for (const p of pagesOf(d)) {
+      if (p.missing !== undefined) continue;
+      const m = /^(.*) Vol (\d+) 1$/.exec(p.title);
+      const year = releaseYear(p);
+      if (!m || year == null) continue;
+      out.set(m[1], [...(out.get(m[1]) ?? []), { volume: `${m[1]} Vol ${m[2]}`, year }]);
+    }
+  }
+  return out;
+}
+
+/** Which of some pages exist. */
+export async function existingPages(wiki: Wiki, titles: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  const unique = [...new Set(titles)];
+  for (let i = 0; i < unique.length; i += 50) {
+    const d = await ask(wiki, { action: 'query', prop: 'info', titles: unique.slice(i, i + 50).join('|') });
+    for (const p of pagesOf(d)) if (p.missing === undefined) out.add(p.title);
+  }
+  return out;
 }
