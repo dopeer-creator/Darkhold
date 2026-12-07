@@ -14,7 +14,7 @@ import { getMeta, setMeta } from '@/store/db';
 import { addIssueBlocks, type Added } from '@/store/repo';
 import { picksToBlocks, type Pick } from './catalog';
 import { volumeIndex } from './comicvine';
-import { issueDetails, volumeNumbers, volumeYears, wikiFor, type Wiki } from './wikis';
+import { existingPages, issueDetails, releaseYears, volumeNumbers, volumeYears, wikiFor, type Wiki } from './wikis';
 
 export interface NewIssue {
   /** `${seriesId}#${number}`: what "Not interested" remembers. */
@@ -40,6 +40,8 @@ const DISMISSED = 'newissues:dismissed';
 const VOLUME = (seriesId: string) => `wiki:volume:${seriesId}`;
 /** How often Home checks by itself. */
 export const CHECK_EVERY_DAYS = 7;
+/** Volumes tried per title: Captain America is on Vol 14. */
+const VOLUMES = 20;
 
 const num = (n: string | null) => (n != null && /^\d+(\.\d+)?$/.test(n.trim()) ? parseFloat(n) : null);
 const readJson = async <T>(db: SQLiteDatabase, key: string, empty: T): Promise<T> => {
@@ -55,9 +57,20 @@ const readJson = async <T>(db: SQLiteDatabase, key: string, empty: T): Promise<T
  * Each Ongoing run with the series it follows and the highest number it has of it. That's the newest
  * series (by start year) among those with 3+ issues in the run, so Batman (2025) after Batman (2016) is
  * followed, and a Blackest Night tie-in at the end of the run isn't. A run of 1–2 issues follows its newest.
+ *
+ * The highest number is the top of the run's main numbering: a one-off like Daredevil #700 in a run of
+ * #1–12 is left out (it's after a big jump), so #13 on is still new. A switch to legacy numbering that
+ * the run follows (ASM #1–35, then #1000–1010) counts, because the run carries on past the jump.
  */
-export function watchedRuns(lib: Library): { run: Collection; series: Series; max: number }[] {
-  const out: { run: Collection; series: Series; max: number }[] = [];
+export interface Watched {
+  run: Collection;
+  series: Series;
+  max: number;
+  /** Numbers of this series already in the run: never offered again. */
+  inRun: Set<string>;
+}
+export function watchedRuns(lib: Library): Watched[] {
+  const out: Watched[] = [];
   for (const run of lib.collections.values()) {
     if (run.kind !== 'run' || !run.ongoing || run.on_hold || (run.format && run.format !== 'comic')) continue;
     const issues = (lib.children.get(run.id) ?? []).map((e) => (e.child_issue_id ? lib.issues.get(e.child_issue_id) : undefined)).filter((i) => !!i);
@@ -71,11 +84,27 @@ export function watchedRuns(lib: Library): { run: Collection; series: Series; ma
       .sort((a, b) => (b.volume_year ?? 0) - (a.volume_year ?? 0) || (count.get(b.id) ?? 0) - (count.get(a.id) ?? 0) || lastAt(b.id) - lastAt(a.id));
     const series = pick[0];
     if (!series) continue;
-    const nums = issues.filter((i) => i.series_id === series.id).map((i) => num(i.number)).filter((n): n is number => n != null);
-    if (nums.length) out.push({ run, series, max: Math.max(...nums) });
+    const mine = issues.filter((i) => i.series_id === series.id);
+    const nums = mine.map((i) => num(i.number)).filter((n): n is number => n != null);
+    if (nums.length) out.push({ run, series, max: mainTop(nums), inRun: new Set(mine.map((i) => i.number ?? '')) });
   }
   return out;
 }
+
+/**
+ * Top of the main numbering: numbers are walked up from the lowest; a jump of 50+ ends the run of
+ * numbers unless at least 3 follow it (a renumbering the run went on with, not a one-off special).
+ */
+export function mainTop(nums: number[]): number {
+  const ns = [...new Set(nums)].sort((a, b) => a - b);
+  let top = ns[0];
+  for (let k = 1; k < ns.length; k++) {
+    if (ns[k] - ns[k - 1] >= 50 && ns.length - k < 3) break;
+    top = ns[k];
+  }
+  return top;
+}
+const isNew = (w: Watched, n: string) => (num(n) ?? 0) > w.max && !w.inRun.has(n);
 
 /** What the last check found, still waiting, minus what's been added or waved off since. */
 export async function savedNewIssues(db: SQLiteDatabase, lib: Library): Promise<{ found: NewIssue[]; last: string | null }> {
@@ -84,7 +113,7 @@ export async function savedNewIssues(db: SQLiteDatabase, lib: Library): Promise<
   const gone = new Set(dismissed);
   const live = found.filter((f) => {
     const w = watched.get(f.runId);
-    return w && w.series.id === f.seriesId && (num(f.number) ?? 0) > w.max && !gone.has(f.key);
+    return w && w.series.id === f.seriesId && isNew(w, f.number) && !gone.has(f.key);
   });
   return { found: live, last: last ?? null };
 }
@@ -106,7 +135,7 @@ export async function checkNewIssues(db: SQLiteDatabase, lib: Library, cvKey: st
 
   // The wiki volume of each series: the one picked for covers, else the title's volume that started that year.
   const volumes = new Map<string, { wiki: Wiki; volume: string }>();
-  const byWiki = new Map<Wiki, { run: Collection; series: Series; max: number }[]>();
+  const byWiki = new Map<Wiki, Watched[]>();
   for (const w of runs) {
     const wiki = wikiFor(w.series.publisher ?? w.run.publisher);
     if (!wiki) continue;
@@ -121,10 +150,18 @@ export async function checkNewIssues(db: SQLiteDatabase, lib: Library, cvKey: st
       for (const w of list) {
         const vols = [...years.entries()].filter(([base]) => sameTitle(base, w.series.title)).flatMap(([, v]) => v);
         const y = w.series.volume_year;
-        const best = vols.filter((v) => y == null || Math.abs(v.year - y) <= 1).sort((a, b) => (y == null ? b.year - a.year : Math.abs(a.year - y) - Math.abs(b.year - y)))[0];
-        if (!best) continue;
-        volumes.set(w.series.id, { wiki, volume: best.volume });
-        await setMeta(db, VOLUME(w.series.id), `${wiki}|${best.volume}`);
+        let volume: string | undefined = vols.filter((v) => y == null || Math.abs(v.year - y) <= 1).sort((a, b) => (y == null ? b.year - a.year : Math.abs(a.year - y) - Math.abs(b.year - y)))[0]?.volume;
+        // No #1 to date it by (Thor Vol 7 starts at #800): the newest volume that has the run's latest issue.
+        // It must have come out around when the series did, so an older volume with the same number isn't taken.
+        if (!volume) {
+          const pages = Array.from({ length: VOLUMES }, (_, k) => `${w.series.title} Vol ${VOLUMES - k} ${w.max}`);
+          const there = await existingPages(wiki, pages);
+          const dated = await releaseYears(wiki, pages.filter((p) => there.has(p)));
+          volume = pages.find((p) => there.has(p) && (y == null || (dated.get(p) ?? 0) >= y - 1))?.replace(/ \S+$/, '');
+        }
+        if (!volume) continue;
+        volumes.set(w.series.id, { wiki, volume });
+        await setMeta(db, VOLUME(w.series.id), `${wiki}|${volume}`);
       }
     } catch {
       failed.push(wiki === 'dc' ? 'the DC wiki' : 'the Marvel wiki');
@@ -132,7 +169,7 @@ export async function checkNewIssues(db: SQLiteDatabase, lib: Library, cvKey: st
   }
 
   for (const w of runs) {
-    const after = (n: string) => (num(n) ?? 0) > w.max && !dismissed.has(`${w.series.id}#${n}`);
+    const after = (n: string) => isNew(w, n) && !dismissed.has(`${w.series.id}#${n}`);
     const base = { runId: w.run.id, seriesId: w.series.id };
     const v = volumes.get(w.series.id);
     try {
@@ -143,6 +180,9 @@ export async function checkNewIssues(db: SQLiteDatabase, lib: Library, cvKey: st
         const facts = await issueDetails(v.wiki, pages);
         numbers.forEach((n, i) => {
           const f = facts.get(pages[i]);
+          // Out before the series started: the volume is the wrong one (an older run with the same name).
+          const y = w.series.volume_year;
+          if (y != null && f?.release && +f.release.slice(0, 4) < y - 1) return;
           found.push({ ...base, key: `${w.series.id}#${n}`, number: n, source: v.wiki, page: pages[i], cover: f?.cover ?? null, release: f?.release ?? null, writers: f?.writers ?? null, artists: f?.artists ?? null, story: f?.story ?? null, cvIssueId: null, existing: have(w.series.id, n) });
         });
       } else if (w.series.cv_volume_id && cvKey) {

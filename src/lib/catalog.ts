@@ -8,7 +8,7 @@ import type { Library } from '@/domain/library';
 import type { IssueExtra, ResolvedLine } from '@/domain/parser';
 import type { ResolvedBlock } from '@/store/repo';
 import type { Series } from '@/domain/types';
-import { about, bookName, isBookTitle, isEventText, listedIssues, sameTitle, splitPage, splitShort } from '@/domain/wikitext';
+import { about, bookName, isBookTitle, isEventText, listedIssues, mentions, sameTitle, splitPage, splitShort } from '@/domain/wikitext';
 import { searchVolumes, volumeIndex } from './comicvine';
 import { existingPages, issueCoverUrls, issueDetails, pageCovers, pageTexts, searchTitles, seriesVolumes, volumeNumbers, volumeYears, type Wiki } from './wikis';
 
@@ -120,7 +120,7 @@ async function wikiHits(wiki: Wiki, q: string, lib: Library): Promise<Hit[]> {
     }
   }
   // Books: trade, omnibus and collection pages.
-  const books = titles.filter((t) => isBookTitle(t) && (!!splitPage(t) || / \(Collected\)$/.test(t))).slice(0, 8);
+  const books = titles.filter((t) => isBookTitle(t) && mentions(t, q) && (!!splitPage(t) || / \(Collected\)$/.test(t))).slice(0, 8);
   // Events: pages that aren't issues, volumes or books, checked for the event template.
   const maybe = titles.filter((t) => about(t, q) && !splitPage(t) && !/ Vol \d+$/.test(t) && !isBookTitle(t) && !/\(Earth-|\(New Earth\)|\(Prime Earth\)|^(Category|File):/.test(t)).slice(0, 6);
   const texts = maybe.length ? await pageTexts(wiki, maybe) : new Map<string, { title: string; text: string }>();

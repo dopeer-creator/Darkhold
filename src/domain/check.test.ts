@@ -15,13 +15,14 @@ let n = 0;
 const line = (parent: string, e: Partial<Entry>): Entry => ({ id: e.id ?? `e${++n}`, parent_id: parent, position: ++n, child_issue_id: null, child_collection_id: null, via_collection_id: null, note: null, ...e });
 
 describe('library check', () => {
-  const nums = ['1', '2', '3', '4', '6', '7', '20'];
+  const nums = ['1', '2', '3', '4', '6', '7', '8.NOW', '9', '20'];
   const lib = buildLibrary({
     series: [series('bat', 'Batman', 2016), series('bat2', 'The Batman', 2016), series('rob', 'Robin', null)],
     issues: [
       ...nums.map((x) => issue(`b${x}`, 'bat', x)),
       issue('r1', 'rob', '1', 'c-b1'),
       issue('r2', 'rob', '2', null),
+      { ...issue('r3', 'rob', '3', null), release_on: '2026-12', upcoming: true } as Issue,
       issue('x1', 'bat2', '1', 'https://comicvine/image_not_available.jpg'),
       issue('x2', 'bat2', '2', 'https://comicvine/image_not_available.jpg'),
     ],
@@ -48,7 +49,7 @@ describe('library check', () => {
   it('finds one cover on two different issues, but not site placeholders', () => {
     expect(of('shared-cover').map((f) => f.issueIds)).toEqual([['b1', 'r1']]);
   });
-  it('finds out issues with no cover', () => {
+  it('finds out issues with no cover, not one due this month with no day yet', () => {
     expect(of('no-cover').map((f) => [f.seriesIds, f.detail])).toEqual([[['rob'], '#2']]);
   });
   it('finds the same issue twice in a list, and the repeat is the one to remove', () => {
@@ -57,7 +58,7 @@ describe('library check', () => {
   it('finds a chapter with nothing under it', () => {
     expect(of('empty-chapter').map((f) => f.entryIds)).toEqual([['h2']]);
   });
-  it('finds a small gap in a run, not a big jump', () => {
+  it('finds a small gap in a run, not a big jump; #8.NOW fills #8', () => {
     expect(of('gap').map((f) => f.detail)).toEqual(['Batman (2016): #5 not in the run.']);
   });
 });

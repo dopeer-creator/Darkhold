@@ -81,7 +81,8 @@ export async function searchWikiCovers(wiki: Wiki, query: string): Promise<WikiC
   const main = await fileUrls(wiki, pages.map((p) => fileFor(p.title)));
   // A volume page ("Daredevil Vol 8", no issue number) gets its issue count, like Comic Vine's series do.
   const counts = await issueCounts(wiki, pages.filter((p) => / Vol \d+$/.test(p.title)).map((p) => p.title));
-  return pages.map((p) => ({ title: p.title, label: p.title, image: main.get(fileFor(p.title)) ?? p.original!.source, year: releaseYear(p), issues: counts.get(p.title) ?? null }));
+  const years = await releaseYears(wiki, pages.filter((p) => releaseYear(p) == null).map((p) => p.title));
+  return pages.map((p) => ({ title: p.title, label: p.title, image: main.get(fileFor(p.title)) ?? p.original!.source, year: releaseYear(p) ?? years.get(p.title) ?? null, issues: counts.get(p.title) ?? null }));
 }
 
 /**
@@ -90,14 +91,16 @@ export async function searchWikiCovers(wiki: Wiki, query: string): Promise<WikiC
  */
 export async function seriesVolumes(wiki: Wiki, title: string, year: number | null): Promise<(WikiCover & { volume: string })[]> {
   const names = Array.from({ length: 20 }, (_, i) => `${title} Vol ${i + 1}`);
-  const d = await ask(wiki, { action: 'query', prop: 'categories', cllimit: 'max', titles: names.map((n) => `${n} 1`).join('|') });
-  const found = pagesOf(d).filter((p) => p.missing === undefined);
-  const covers = await fileUrls(wiki, found.map((p) => fileFor(p.title)));
-  const counts = await issueCounts(wiki, found.map((p) => p.title.replace(/ 1$/, '')));
+  const found = [...(await existingPages(wiki, names.map((n) => `${n} 1`)))].map((title) => ({ title }));
+  const [covers, counts, years] = await Promise.all([
+    fileUrls(wiki, found.map((p) => fileFor(p.title))),
+    issueCounts(wiki, found.map((p) => p.title.replace(/ 1$/, ''))),
+    releaseYears(wiki, found.map((p) => p.title)),
+  ]);
   const out = found
     .map((p) => {
       const volume = p.title.replace(/ 1$/, '');
-      return { volume, title: p.title, label: volume, image: covers.get(fileFor(p.title)) ?? '', year: releaseYear(p), issues: counts.get(volume) ?? null };
+      return { volume, title: p.title, label: volume, image: covers.get(fileFor(p.title)) ?? '', year: years.get(p.title) ?? null, issues: counts.get(volume) ?? null };
     })
     .filter((v) => v.image);
   return out.sort((a, b) => (year == null ? 0 : Math.abs((a.year ?? 9999) - year) - Math.abs((b.year ?? 9999) - year)) || a.volume.localeCompare(b.volume, undefined, { numeric: true }));
@@ -220,16 +223,38 @@ export async function issueCoverUrls(wiki: Wiki, pages: string[]): Promise<Map<s
 
 /** Start year of each volume of some titles ("Green Lantern" → Vol 1 1960 … Vol 5 2011), from each #1's categories. */
 export async function volumeYears(wiki: Wiki, bases: string[]): Promise<Map<string, { volume: string; year: number }[]>> {
-  const titles = [...new Set(bases)].flatMap((b) => Array.from({ length: 12 }, (_, i) => `${b} Vol ${i + 1} 1`));
+  const titles = [...new Set(bases)].flatMap((b) => Array.from({ length: 20 }, (_, i) => `${b} Vol ${i + 1} 1`));
   const out = new Map<string, { volume: string; year: number }[]>();
-  for (let i = 0; i < titles.length; i += 50) {
-    const d = await ask(wiki, { action: 'query', prop: 'categories', cllimit: 'max', titles: titles.slice(i, i + 50).join('|') });
-    for (const p of pagesOf(d)) {
-      if (p.missing !== undefined) continue;
-      const m = /^(.*) Vol (\d+) 1$/.exec(p.title);
-      const year = releaseYear(p);
-      if (!m || year == null) continue;
-      out.set(m[1], [...(out.get(m[1]) ?? []), { volume: `${m[1]} Vol ${m[2]}`, year }]);
+  for (const [page, year] of await releaseYears(wiki, titles)) {
+    const m = /^(.*) Vol (\d+) 1$/.exec(page);
+    if (m) out.set(m[1], [...(out.get(m[1]) ?? []), { volume: `${m[1]} Vol ${m[2]}`, year }]);
+  }
+  return out;
+}
+
+/**
+ * The year each page's comic came out. Marvel pages carry hundreds of categories (everyone who
+ * appears), more than one answer holds, so only the year ones are asked for: Marvel's
+ * "Comics Released in 2026", DC's plain "2026". Missing pages are left out.
+ */
+export async function releaseYears(wiki: Wiki, titles: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const unique = [...new Set(titles)];
+  const last = new Date().getFullYear() + 1;
+  const cats = Array.from({ length: last - 1934 }, (_, i) => (wiki === 'marvel' ? `Category:Comics Released in ${1935 + i}` : `Category:${1935 + i}`));
+  for (let i = 0; i < unique.length; i += 50) {
+    for (let j = 0; j < cats.length; j += 50) {
+      let cont: Record<string, string> = {};
+      do {
+        const d = await raw(wiki, { action: 'query', prop: 'categories', cllimit: 'max', titles: unique.slice(i, i + 50).join('|'), clcategories: cats.slice(j, j + 50).join('|'), ...cont });
+        for (const p of Object.values(d.query?.pages ?? {}) as Page[]) {
+          for (const c of p.categories ?? []) {
+            const y = Number(/(\d{4})$/.exec(c.title)?.[1]);
+            if (y && (!out.has(p.title) || y < out.get(p.title)!)) out.set(p.title, y);
+          }
+        }
+        cont = d.continue ?? {};
+      } while (cont.clcontinue);
     }
   }
   return out;

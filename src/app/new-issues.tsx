@@ -56,7 +56,7 @@ export default function NewIssuesScreen() {
   const max = new Map(watched.map((w) => [w.run.id, w]));
   const shown = (found ?? []).filter((f) => {
     const w = max.get(f.runId);
-    return w && w.series.id === f.seriesId && parseFloat(f.number) > w.max && !gone.includes(f.key);
+    return w && w.series.id === f.seriesId && parseFloat(f.number) > w.max && !w.inRun.has(f.number) && !gone.includes(f.key);
   });
   const groups = [...new Set(shown.map((f) => f.runId))].map((id) => ({ run: lib.collections.get(id)!, items: shown.filter((f) => f.runId === id) }));
   const add = (items: NewIssue[]) => act((d, l) => addNewIssues(d, l, items)).catch(() => undefined);

@@ -71,3 +71,12 @@ describe('books and events', () => {
     expect(sameTitle('X-Men', 'X-Men: Legacy')).toBe(false);
   });
 });
+
+describe('book search', () => {
+  it('keeps books with every word of the search that matters', async () => {
+    const { mentions } = await import('./wikitext');
+    expect(mentions('Wolverine by Jason Aaron: The Complete Collection TPB Vol 1 1', 'Wolverine by Jason Aaron Omnibus')).toBe(true);
+    expect(mentions('Legion of Super-Heroes: Five Years Later Omnibus Vol 1 2', 'Wolverine by Jason Aaron Omnibus')).toBe(false);
+    expect(mentions('Blackest Night (Collected)', 'blackest night')).toBe(true);
+  });
+});

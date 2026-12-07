@@ -2,7 +2,7 @@
  * Library check: things in the library that are probably mistakes, found locally (no network).
  * Each finding says what's wrong and which screen fixes it; a finding waved off stays hidden (by key).
  */
-import { notOutYet, type Library } from './library';
+import { notOutYet, todayKey, type Library } from './library';
 import { sameTitle } from './wikitext';
 
 export type CheckKind = 'shared-cover' | 'double-series' | 'no-year' | 'no-cover' | 'twice-in-list' | 'gap' | 'empty-chapter';
@@ -97,7 +97,9 @@ export function libraryCheck(lib: Library, today?: string): Finding[] {
   // Out but no cover, a line per series.
   const noCover = new Map<string, string[]>();
   for (const i of lib.issues.values()) {
-    if (i.cover_path || !comicIds.has(i.series_id) || notOutYet(i, today)) continue;
+    // Out this month, day not known yet: its cover may not be up.
+    const thisMonth = !!i.release_on && i.release_on.length === 7 && i.release_on === (today ?? todayKey()).slice(0, 7);
+    if (i.cover_path || !comicIds.has(i.series_id) || notOutYet(i, today) || thisMonth) continue;
     noCover.set(i.series_id, [...(noCover.get(i.series_id) ?? []), i.id]);
   }
   for (const [sid, ids] of noCover) {
@@ -139,7 +141,8 @@ export function libraryCheck(lib: Library, today?: string): Finding[] {
     const bySeries = new Map<string, number[]>();
     for (const e of entries) {
       const i = e.child_issue_id ? lib.issues.get(e.child_issue_id) : undefined;
-      const n = i ? num(i.number) : null;
+      // #16.NOW or #16.1 fills the #16 spot.
+      const n = i?.number && /^\d+/.test(i.number) ? parseInt(i.number, 10) : null;
       if (i && n != null) bySeries.set(i.series_id, [...(bySeries.get(i.series_id) ?? []), n]);
     }
     for (const [sid, list] of bySeries) {

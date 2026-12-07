@@ -159,6 +159,18 @@ export function about(title: string, query: string): boolean {
   return !!q && (t.includes(q) || (q.includes(t) && t.length >= 4));
 }
 
+const FILLER = new Set(['the', 'a', 'an', 'of', 'and', 'by', 'vol', 'volume', 'omnibus', 'tpb', 'hc', 'gn', 'collection', 'complete', 'epic', 'deluxe', 'edition', 'absolute', 'collected']);
+
+/**
+ * Whether a book's name has every word of the search that matters ("Wolverine by Jason Aaron Omnibus"
+ * → wolverine, jason, aaron), so unrelated omnibuses the wiki search also brings are left out.
+ */
+export function mentions(title: string, query: string): boolean {
+  const t = title.toLowerCase().replace(/&/g, 'and');
+  const words = query.toLowerCase().replace(/&/g, 'and').split(/[^a-z0-9]+/).filter((w) => w && !FILLER.has(w));
+  return words.every((w) => t.includes(w));
+}
+
 /** Whether a page is an event or story-arc page (its infobox template). */
 export const isEventText = (text: string) => /^\s*\{\{(Marvel|DC) Database:(Event|Storyline|Story Arc) Template/i.test(text);
 
